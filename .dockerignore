@@ -1,0 +1,5 @@
+**
+!reviewrelay/
+!reviewrelay/**
+reviewrelay/**/__pycache__/
+reviewrelay/**/*.pyc

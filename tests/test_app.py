@@ -1,0 +1,116 @@
+"""Exercise the HTTP contract via real sockets, with all outbound chat traffic simulated."""
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+import json
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from reviewrelay.server import make_server, work
+from reviewrelay.store import Store
+
+
+class BrokerTest(unittest.TestCase):
+    def setUp(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        self.store = Store(data.name + "/test.db")
+        self.keys = {r: self.store.issue(r, r) for r in ("agent", "reviewer", "admin")}
+        self.keys["other"] = self.store.issue("agent", "Other project")
+        self.server = make_server("127.0.0.1", 0, self.store)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, role, verb, path, body=None, headers=None):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            hdr = {"Content-Type": "application/json", **(headers or {})}
+            if role:
+                hdr["Authorization"] = "Bearer " + self.keys[role]
+            conn.request(verb, path, json.dumps(body) if body is not None else None, hdr)
+            res = conn.getresponse()
+            payload = res.read()
+            return res.status, json.loads(payload) if "application/json" in res.getheader("Content-Type", "") else payload
+        finally:
+            conn.close()
+
+    def test_private_fanout_and_first_decision(self):
+        urls = ["https://hooks.slack.com/services/T11/B22/secret", "https://discord.com/api/webhooks/123456789012345678/secret"]
+        for provider, url in zip(("slack", "discord"), urls):
+            self.assertEqual(self.call("admin", "POST", "/api/routes", {"name":provider, "provider":provider, "url":url})[0], 201)
+        self.assertNotIn("secret", json.dumps(self.call("admin", "GET", "/api/routes")))
+        status, req = self.call("agent", "POST", "/api/requests", {"kind":"approval", "title":"Edit invoice", "detail":"private input"})
+        self.assertEqual(status, 201)
+        path = "/api/requests/" + req["id"]
+        stop = threading.Event()
+        posted = []
+        def capture(provider, url, kind, review_url):
+            posted.append((provider, kind, review_url))
+        with patch("reviewrelay.delivery.send", side_effect=capture):
+            worker = threading.Thread(target=work, args=(self.store, self.server.origin, stop))
+            worker.start()
+            try:
+                deadline = time.monotonic() + 3
+                while len(posted) < 2 and time.monotonic() < deadline:
+                    time.sleep(.01)
+            finally:
+                stop.set()
+                worker.join(3)
+        self.assertEqual(set(posted), {(p, "approval", self.server.origin + "/r/" + req["id"]) for p in ("slack","discord")})
+        self.assertEqual(self.call(None, "GET", path)[0], 401)
+        self.assertEqual(self.call("other", "GET", path)[0], 404)
+        for role in ("admin", "agent"):
+            self.assertEqual(self.call(role, "POST", path+"/decision", {"decision":"approved"})[0], 403)
+        self.assertEqual(self.call("reviewer", "GET", path)[1]["detail"], "private input")
+        with ThreadPoolExecutor(2) as ex:
+            codes = list(ex.map(lambda decision: self.call("reviewer", "POST", path+"/decision", {"decision":decision})[0], ("approved","denied")))
+        self.assertEqual(sorted(codes), [200, 409])
+        record = self.call("agent", "GET", path)[1]
+        self.assertEqual(record["reviewer_name"], "reviewer")
+        self.assertIn(record["status"], ("approved","denied"))
+
+    def test_question_and_revocation(self):
+        _, key = self.call("admin","POST","/api/identities", {"name":"Ada","role":"reviewer"})
+        self.keys["ada"] = key["token"]
+        actor = self.call("ada", "GET", "/api/me")[1]
+        _, req = self.call("agent", "POST","/api/requests", {"kind":"question","title":"Which branch?"})
+        path = "/api/requests/" + req["id"]
+        self.assertEqual(self.call("ada","POST",path+"/decision", {"decision":"answered","answer":"main"})[0],200)
+        self.assertEqual(self.call("agent","GET",path)[1]["answer"], "main")
+        self.assertEqual(self.call("admin","DELETE","/api/identities/"+actor["id"])[0],200)
+        self.assertEqual(self.call("ada","GET",path)[0],401)
+
+    def test_browser_cookie_needs_origin_and_revocation_ends_it(self):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            conn.request("POST", "/api/session", headers={"Authorization": "Bearer " + self.keys["reviewer"]})
+            res = conn.getresponse()
+            self.assertEqual(res.status, 200)
+            cookie = res.getheader("Set-Cookie")
+            self.assertIn("HttpOnly", cookie)
+            self.assertNotIn(self.keys["reviewer"], cookie)
+            res.read()
+        finally:
+            conn.close()
+        headers = {"Cookie": cookie.split(";")[0]}
+        self.assertEqual(self.call(None, "GET", "/api/me", headers=headers)[0], 200)
+        req = self.call("agent", "POST", "/api/requests", {"title":"test", "kind":"approval"})[1]
+        path = "/api/requests/" + req["id"] + "/decision"
+        self.assertEqual(self.call(None, "POST", path, {"decision":"approved"}, headers)[0], 403)
+        headers["Origin"] = self.server.origin
+        self.assertEqual(self.call(None, "POST", path, {"decision":"denied"}, headers)[0], 200)
+        reviewer_id = self.call(None, "GET", "/api/me", headers=headers)[1]["id"]
+        self.call("admin", "DELETE", "/api/identities/" + reviewer_id)
+        self.assertEqual(self.call(None, "GET", "/api/me", headers=headers)[0], 401)
+
+    def test_rejects_untrusted_browser_and_host(self):
+        for name, value, expected in (("Origin","https://outside.example",403), ("Host","outside.example",400)):
+            self.assertEqual(self.call("admin","GET","/api/identities",headers={name:value})[0],expected)
+        self.assertEqual(self.call("agent","GET","/api/identities")[0],403)
+        self.assertEqual(self.call("reviewer","GET","/api/routes")[0],403)
+        self.assertEqual(self.call("agent","POST","/api/requests", {"kind":"approval", "title":"a","agent_id":"other"})[0],400)
+        self.assertEqual(self.call("admin","POST","/api/routes", {"provider":"slack","name":"bad","url":"https://localhost/"})[0],400)
