@@ -3,7 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      REVIEWRELAY_PUBLIC_URL: https://${RELAY_DOMAIN:?Set RELAY_DOMAIN to the DNS name of the broker}
+      WAX_REVIEW_PUBLIC_URL: https://${RELAY_DOMAIN:?Set RELAY_DOMAIN to the DNS name of the broker}
     volumes:
       - requests:/data
     read_only: true

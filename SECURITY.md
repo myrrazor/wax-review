@@ -16,7 +16,7 @@ We will acknowledge a report within 3 days and send a status update or a remedia
 
 ## Security model
 
-ReviewRelay is one workspace. Agent hooks are fail-closed. An approval hook denies the tool call unless a reviewer approves that request. A Claude Code question hook denies unless the reply answers every question. Malformed input, an unreachable broker, a timeout, and any other error also deny.
+wax-review is one workspace. Agent hooks are fail-closed. An approval hook denies the tool call unless a reviewer approves that request. A Claude Code question hook denies unless the reply answers every question. Malformed input, an unreachable broker, a timeout, and any other error also deny.
 
 Access keys are role-scoped to `admin`, `agent`, or `reviewer`. The broker shows the raw key once and stores only its SHA-256 digest. Authentication loads the active identity from that digest. Privileged changes check the required role inside the database transaction. Revoking a key clears that digest.
 

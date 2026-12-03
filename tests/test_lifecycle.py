@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from reviewrelay.server import dispatchers, make_server, work
-from reviewrelay.store import Store
+from wax_review.server import dispatchers, make_server, work
+from wax_review.store import Store
 
 
 class LifecycleTest(unittest.TestCase):
@@ -70,7 +70,7 @@ class LifecycleTest(unittest.TestCase):
         stop = Event()
         def capture(provider, url, kind, link):
             notices.put((provider, link))
-        with patch("reviewrelay.delivery.send", side_effect=capture):
+        with patch("wax_review.delivery.send", side_effect=capture):
             worker = Thread(target=work, args=(self.store, self.server.origin, stop))
             worker.start()
             try:
@@ -125,7 +125,7 @@ class LifecycleTest(unittest.TestCase):
                     fast_delivered.set()
             completed.put((provider, link))
 
-        with patch("reviewrelay.delivery.send", side_effect=post):
+        with patch("wax_review.delivery.send", side_effect=post):
             with dispatchers(self.store, self.server.origin):
                 try:
                     self.assertTrue(fast_delivered.wait(4), "fast chat was blocked by slow chat")
@@ -143,7 +143,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(self.get(fresh)["status"], "pending")
 
     def test_late_clicks_after_expiry_cancel_and_restart_leave_fresh_request_untouched(self):
-        with patch("reviewrelay.store.time") as clock:
+        with patch("wax_review.store.time") as clock:
             clock.time.return_value = 1000
             expired = self.submit(ttl=10)
             cancelled = self.submit()
@@ -164,7 +164,7 @@ class LifecycleTest(unittest.TestCase):
             self.assertEqual(self.get(fresh)["status"], "approved")
 
     def test_click_waiting_for_database_writer_expires_before_commit(self):
-        with patch("reviewrelay.store.time") as clock:
+        with patch("wax_review.store.time") as clock:
             clock.time.return_value = 4000
             path = self.submit(ttl=10)
             fresh = self.submit(ttl=60)

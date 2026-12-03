@@ -1,4 +1,4 @@
-"""Agent client for one ReviewRelay request and its final decision."""
+"""Agent client for one wax-review request and its final decision."""
 import argparse
 import http.client
 import ipaddress
@@ -32,7 +32,7 @@ def decode_json(raw):
 class Relay:
     def __init__(self, url, token):
         if not isinstance(url, str) or not isinstance(token, str):
-            raise RelayError("Set REVIEWRELAY_URL and REVIEWRELAY_AGENT_TOKEN first.")
+            raise RelayError("Set WAX_REVIEW_URL and WAX_REVIEW_AGENT_TOKEN first.")
         if not re.fullmatch(r"[!-~]{1,512}", token):
             raise RelayError("Invalid agent credential.")
         try:
@@ -62,7 +62,7 @@ class Relay:
 
     @classmethod
     def from_env(cls):
-        return cls(os.environ.get("REVIEWRELAY_URL"), os.environ.get("REVIEWRELAY_AGENT_TOKEN"))
+        return cls(os.environ.get("WAX_REVIEW_URL"), os.environ.get("WAX_REVIEW_AGENT_TOKEN"))
 
     def call(self, method, path, body=None, timeout=5):
         # Direct requests avoid redirects and environment-selected forwarding proxies.
@@ -154,7 +154,7 @@ class Relay:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="reviewrelay")
+    parser = argparse.ArgumentParser(prog="wax-review")
     parser.add_argument("action", choices=["approve", "ask"])
     parser.add_argument("title")
     parser.add_argument("--detail", default="", help="Full command, context or question details")

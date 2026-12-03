@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from reviewrelay import delivery
+from wax_review import delivery
 
 REVIEW = "https://review.example.org/r/abc"
 ENDPOINTS = {

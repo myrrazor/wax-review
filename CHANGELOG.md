@@ -10,6 +10,18 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 - Security policy, contributor guide, this changelog, and a hand-run CI script (`scripts/ci.sh`).
 
+### Changed
+
+The product name is wax-review. The Python package is `wax_review`. The distribution and command are `wax-review`.
+
+Existing installs need these updates. Values and files that still use the previous names are not read.
+
+- Set `WAX_REVIEW_DATA`, `WAX_REVIEW_PUBLIC_URL`, `WAX_REVIEW_URL`, and `WAX_REVIEW_AGENT_TOKEN` instead of `REVIEWRELAY_DATA`, `REVIEWRELAY_PUBLIC_URL`, `REVIEWRELAY_URL`, and `REVIEWRELAY_AGENT_TOKEN`.
+- Move the default data directory from `~/.reviewrelay/server` to `~/.wax-review/server` before starting the server. The database file inside that directory is still `relay.sqlite3`. Docker Compose still stores the workspace in the `requests` volume mounted at `/data`.
+- Run `wax-review` or `python -m wax_review`. The `reviewrelay` command and `python -m reviewrelay` no longer start this package.
+- Agent hooks installed under `reviewrelay-hook` stay on disk. Uninstall removes only a `wax-review-hook` installation. Remove the old hook entry and directory, then install again.
+- Sign in again in the browser. Session cookies changed from `__Host-reviewrelay` and `reviewrelay_local` to `__Host-wax-review` and `wax-review_local`.
+
 ### Fixed
 
 - The store revocation test now closes the sqlite connection it opens directly.
