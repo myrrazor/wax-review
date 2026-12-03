@@ -66,7 +66,7 @@ Type `exit` in the second terminal to leave the Bash session holding the agent t
 | If you see… | Try this |
 | --- | --- |
 | `No module named wax_review` | Open the folder containing `pyproject.toml` and rerun the command. |
-| “Workspace already exists” | Skip `init` and run `serve`. If you lost the administrator key, run `python3 -m wax_review admin-key` on this computer to issue a new one. |
+| “Workspace already exists” | Skip `init` and run `serve`. If you lost the administrator key, run `python3 -m wax_review admin-key` on this computer. It prints a new key, and the previous administrator key stops working. |
 | “Waiting for a reviewer” with no approval button | Open the request in a private window and sign in with the **reviewer** token. |
 | An expired request | Run the `approve` command again and open the **new** link. The sample request waits five minutes. |
 

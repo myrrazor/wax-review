@@ -41,8 +41,8 @@ Try a harmless question. The reviewer should see a link in chat, open the questi
 | --- | --- |
 | Check startup | Run `docker compose ps`. If HTTPS won’t load, check the domain and firewall, then run `docker compose logs --tail=50 caddy`. |
 | Stop and start | Run `docker compose stop` and `docker compose up -d`. Requests and decisions survive. Anyone signed in must sign in again after the server restarts. |
-| Recover administrator access | On the server, run `docker compose run --rm --no-deps relay admin-key` to issue a new key for the existing workspace. This leaves the old key active. |
-| Remove an agent or reviewer | In **Access**, choose **Revoke** beside their name. Revoking an agent also cancels its pending requests. |
+| Recover administrator access | On the server, run `docker compose run --rm --no-deps relay admin-key` to issue a new key for the existing workspace. Every previous administrator key stops working immediately. |
+| Remove a credential | In **Access**, choose **Revoke** beside an agent, reviewer, or another administrator. Revoke is hidden for the key you are signed in with. The workspace keeps at least one active administrator. Revoking an agent also cancels its pending requests. |
 | Back up data | Stop the service for a consistent backup of the Compose `requests` volume. The database retains request history, answers and secret webhook URLs. Protect the host, encrypt the volume and restrict access to backups. `docker compose down -v` deletes the volumes. |
 
 The server keeps request details, answers and webhook URLs in its database. Its operating-system account can read them and change the history. Keep keys and other secrets out of request text. Browser sessions last up to eight hours.

@@ -222,8 +222,6 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Choose an agent or reviewer key.")
                 return self.reply(201, {"token": store.issue(b["role"], b.get("name"), admin_id=p["id"])})
             if len(tail) == 1 and verb == "DELETE":
-                if p["id"] == tail[0]:
-                    raise ValueError("Use another administrator key to revoke this one.")
                 store.revoke(tail[0], admin_id=p["id"])
                 return self.reply(200, {"revoked": True})
         if resource == "requests":

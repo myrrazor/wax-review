@@ -221,6 +221,7 @@ class StoreTest(unittest.TestCase):
 
     def test_route_cap_invalid_unicode_and_revoked_administrator(self):
         admin = self.credential("admin")["id"]
+        keeper = self.credential("admin")["id"]
         for i in range(32):
             self.store.add_route(str(i), "slack", "https://example.org/hook", admin_id=admin)
         with self.assertRaisesRegex(ValueError, "32 destinations"):
@@ -228,8 +229,15 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid Unicode"):
             self.store.create(self.agent, "question", chr(0xDFFF), "", 100)
         self.store.revoke(admin)
+        self.assertEqual(self.store.active_identity(keeper)["role"], "admin")
         with self.assertRaises(PermissionError):
             self.store.issue("reviewer", "Stale admin", admin_id=admin)
+
+    def test_last_administrator_cannot_be_revoked(self):
+        admin = self.credential("admin")
+        with self.assertRaisesRegex(ValueError, "active administrator"):
+            self.store.revoke(admin["id"])
+        self.assertEqual(self.store.active_identity(admin["id"])["role"], "admin")
 
     def test_question_requires_written_answer_and_shared_inbox_returns_history(self):
         question = self.request("question")
