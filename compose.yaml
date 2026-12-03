@@ -17,6 +17,8 @@ services:
       - "443:443"
     environment:
       RELAY_DOMAIN: ${RELAY_DOMAIN:?Set RELAY_DOMAIN}
+      NO_PROXY: relay,localhost,127.0.0.1
+      no_proxy: relay,localhost,127.0.0.1
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data

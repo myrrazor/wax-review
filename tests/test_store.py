@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reviewrelay.store import Conflict, Store
+from reviewrelay.store import Conflict, DuplicateRequest, Store
 
 
 class StoreTest(unittest.TestCase):
@@ -55,6 +55,29 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(store.get(request)["status"], "expired")
             self.assertEqual(store.inbox()[0]["deliveries"][0]["status"], "cancelled")
 
+    def test_old_links_cannot_change_new_request_after_restart_or_clock_adjustment(self):
+        self.store.add_route("Room", "slack", "https://example.org/a")
+        with patch("reviewrelay.store.time.time", return_value=1000):
+            old = self.request(ttl=10)
+            overlapping = self.request(ttl=120)
+            self.store.decide(overlapping["id"], self.reviewer, "denied")
+        with patch("reviewrelay.store.time.time", return_value=1010):
+            with self.assertRaises(Conflict):
+                self.store.decide(old["id"], self.reviewer, "approved")
+        reopened = Store(self.db)
+        with patch("reviewrelay.store.time.time", return_value=1005):
+            current = reopened.create(self.agent, "approval", old["title"], old["detail"], 120)
+            self.assertNotEqual(current["id"], old["id"])
+            for state in (old, overlapping):
+                with self.assertRaises(Conflict):
+                    reopened.decide(state["id"], self.reviewer, "approved")
+            self.assertEqual(reopened.get(old["id"])["decided_at"], 1010)
+            self.assertEqual(reopened.get(old["id"])["deliveries"][0]["status"], "cancelled")
+            self.assertEqual(reopened.get(overlapping["id"])["status"], "denied")
+            self.assertEqual(reopened.get(current["id"])["status"], "pending")
+            reopened.decide(current["id"], self.reviewer, "approved")
+            self.assertEqual(reopened.get(old["id"])["status"], "expired")
+
     def test_only_authorized_reviewer_can_decide_and_agent_owns_cancellation(self):
         other = self.credential("agent")["id"]
         request = self.request()["id"]
@@ -93,11 +116,11 @@ class StoreTest(unittest.TestCase):
         self.store.add_route("Later", "teams", "https://example.org/three")
         first_job = self.store.claim_delivery()
         self.assertEqual(first_job["url"], "https://example.org/one")
-        self.store.finish_delivery(first_job["id"], False)
+        self.store.finish_delivery(first_job["id"], first_job["attempt"], False)
         self.store.remove_route(first)
         second_job = self.store.claim_delivery()
         self.assertEqual(second_job["url"], "https://example.org/two")
-        self.store.finish_delivery(second_job["id"], True)
+        self.store.finish_delivery(second_job["id"], second_job["attempt"], True)
         self.assertIsNone(self.store.claim_delivery())
         self.assertEqual(self.store.get(request["id"])["deliveries"], [
             {"route_name": "First", "status": "cancelled"},
@@ -111,15 +134,72 @@ class StoreTest(unittest.TestCase):
             first = self.store.claim_delivery()
         with patch("reviewrelay.store.time.time", return_value=1001):
             self.assertIsNone(self.store.claim_delivery())
-        for moment in (1060, 1070, 1090):
+        for attempt, moment in enumerate((1060, 1070, 1090), start=2):
             restarted = Store(self.db)
             with patch("reviewrelay.store.time.time", return_value=moment):
                 retried = restarted.claim_delivery()
-                self.assertEqual(retried, first)
-                restarted.finish_delivery(first["id"], False)
+                self.assertEqual(retried, {**first, "attempt": attempt})
+                restarted.finish_delivery(first["id"], first["attempt"], True)  # stale worker
+                self.assertEqual(restarted.get(request["id"])["deliveries"][0]["status"], "sending")
+                restarted.finish_delivery(retried["id"], retried["attempt"], False)
         with patch("reviewrelay.store.time.time", return_value=1300):
             self.assertIsNone(self.store.claim_delivery())
             self.assertEqual(self.store.get(request["id"])["deliveries"][0]["status"], "failed")
+
+    def test_retried_submission_has_one_request_and_one_fanout(self):
+        self.store.add_route("Room", "slack", "https://example.org/a")
+        key = "action-17:try_2"
+        barrier = threading.Barrier(8)
+
+        def submit(_):
+            barrier.wait()
+            try:
+                request = self.store.create(self.agent, "approval", "Deploy", "staging", 30,
+                                            idempotency_key=key)
+                return "created", request["id"]
+            except DuplicateRequest as duplicate:
+                return "duplicate", duplicate.request_id
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(submit, range(8)))
+        self.assertEqual(sum(result == "created" for result, _ in results), 1)
+        self.assertEqual(len({id for _, id in results}), 1)
+        original_id = results[0][1]
+        self.store.decide(original_id, self.reviewer, "approved")
+        restarted = Store(self.db)
+        with self.assertRaises(DuplicateRequest) as duplicate:
+            restarted.create(self.agent, "approval", "Changed", "production", 60, idempotency_key=key)
+        self.assertEqual(duplicate.exception.request_id, original_id)
+        self.assertEqual(len(restarted.inbox()), 1)
+        self.assertEqual(len(restarted.get(original_id)["deliveries"]), 1)
+        other = self.credential("agent")["id"]
+        with patch("reviewrelay.store.time.time", return_value=1000):
+            independent = restarted.create(other, "question", "Region?", "", 10, idempotency_key=key)
+        self.assertNotEqual(independent["id"], original_id)
+        with patch("reviewrelay.store.time.time", return_value=1020):
+            self.assertEqual(restarted.get(independent["id"])["status"], "expired")
+            with self.assertRaises(DuplicateRequest):
+                restarted.create(other, "question", "Region?", "", 10, idempotency_key=key)
+        for bad in ("", "space key", "x" * 129, "ä"):
+            with self.assertRaisesRegex(ValueError, "Idempotency-Key"):
+                self.store.create(self.agent, "approval", "Deploy", "", 30, idempotency_key=bad)
+
+    def test_provider_retry_after_delays_retry_for_that_route_only(self):
+        self.store.add_route("Busy", "slack", "https://example.org/a")
+        self.store.add_route("Ready", "discord", "https://example.org/b")
+        with patch("reviewrelay.store.time.time", return_value=1000):
+            self.request()
+            first = self.store.claim_delivery()
+            self.store.finish_delivery(first["id"], first["attempt"], False, retry_after=120)
+            second = self.store.claim_delivery()
+            self.assertNotEqual(first["id"], second["id"])
+            self.store.finish_delivery(second["id"], second["attempt"], True)
+        with patch("reviewrelay.store.time.time", return_value=1119):
+            self.assertIsNone(self.store.claim_delivery())
+        with patch("reviewrelay.store.time.time", return_value=1120):
+            retry = self.store.claim_delivery()
+            self.assertEqual(retry["id"], first["id"])
+            self.assertEqual(retry["attempt"], first["attempt"] + 1)
 
     def test_pending_cap_and_bounded_inbox(self):
         requests = [self.request()["id"] for _ in range(100)]

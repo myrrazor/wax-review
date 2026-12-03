@@ -1,6 +1,7 @@
 import http.client
 import json
 import socket
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -36,6 +37,7 @@ class DeliveryTests(unittest.TestCase):
                     self.assertEqual(card["actions"][0]["type"], "Action.OpenUrl")
                 elif provider == "discord":
                     self.assertEqual(data["allowed_mentions"], {"parse": []})
+                    self.assertTrue(path.endswith("?wait=true"))
                 else:
                     self.assertIn("text", data)
                 conn.close.assert_called_once()
@@ -76,6 +78,54 @@ class DeliveryTests(unittest.TestCase):
             lookup.assert_called_once()
             create.return_value.connect.assert_called_once_with(("1.1.1.1", 443))
             conn._context.wrap_socket.assert_called_once_with(create.return_value, server_hostname="hooks.slack.com")
+
+    def test_dns_timeout_never_starts_a_late_delivery(self):
+        proceed, done = threading.Event(), threading.Event()
+        def delayed(*_, **__):
+            try:
+                proceed.wait(2)
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443))]
+            finally:
+                done.set()
+
+        with patch.object(socket, "getaddrinfo", delayed), patch.object(socket, "socket") as create:
+            with patch.object(delivery, "TIMEOUT", .05):
+                try:
+                    with self.assertRaisesRegex(delivery.DeliveryError, "resolution timed out"):
+                        delivery.send("slack", ENDPOINTS["slack"], "approval", REVIEW)
+                finally:
+                    proceed.set()
+                self.assertTrue(done.wait(1))
+                create.assert_not_called()
+
+    def test_stalled_response_ends_at_deadline(self):
+        with patch.object(delivery, "_PinnedHTTPSConnection") as factory, patch.object(delivery, "TIMEOUT", .05):
+            released = threading.Event()
+            conn = factory.return_value
+            conn.sock.shutdown.side_effect = lambda _: released.set()
+            def stalled():
+                self.assertTrue(released.wait(1))
+                raise http.client.RemoteDisconnected()
+            conn.getresponse.side_effect = stalled
+            with self.assertRaises(delivery.DeliveryError) as e:
+                delivery.send("slack", ENDPOINTS["slack"], "approval", REVIEW)
+            self.assertIsNone(e.exception.retry_after)
+            conn.close.assert_called_once()
+
+    def test_rate_limits_preserve_wait_but_never_response_secrets(self):
+        cases = [(429, "30", 30), (429, "2.3", 3), (503, "Thu, 01 Jan 1970 00:01:00 GMT", 60),
+                 (429, "999999", 3600), (429, "secret", None), (401, "30", None)]
+        with patch.object(delivery, "_PinnedHTTPSConnection") as factory, patch.object(delivery.time, "time", return_value=0):
+            conn = factory.return_value
+            for status, value, expected in cases:
+                with self.subTest(status=status, value=value):
+                    response = conn.getresponse.return_value
+                    response.status = status
+                    response.getheader.return_value = value
+                    with self.assertRaises(delivery.DeliveryError) as e:
+                        delivery.send("slack", ENDPOINTS["slack"], "approval", REVIEW)
+                    self.assertEqual(e.exception.retry_after, expected)
+                    self.assertNotIn("secret", str(e.exception))
 
     def test_does_not_follow_redirect_or_return_response_secrets(self):
         with patch.object(delivery, "_PinnedHTTPSConnection") as factory:

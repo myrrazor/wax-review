@@ -30,14 +30,16 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path != "/api/requests" or self.headers["Authorization"] != "Bearer agent-test":
             return self.reply({}, 403)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.request_body = dict(id="request-test", **body)
+        self.server.request_body = dict(id="request-test", agent_id="agent", created_at=1000,
+                                        expires_at=1000 + body["ttl"], **body)
         self.reply({**self.server.request_body, "status": "pending"}, 201)
 
     def do_GET(self):
         if self.path == "/api/me":
             return self.reply({"role": self.server.role})
         self.server.calls.append(self.path)
-        self.reply({**self.server.request_body, "status": self.server.status, "answer": "TypeScript"})
+        self.reply({**self.server.request_body, "status": self.server.status, "answer": "TypeScript",
+                    "reviewer_id": "reviewer", "decided_at": 1001})
 
 
 class HookProtocolTest(unittest.TestCase):
@@ -85,7 +87,11 @@ class HookProtocolTest(unittest.TestCase):
         data = self.event(command="printf 'a\\nb' | wc -l", description="Count lines")
         for harness, status, expected in (("codex", "approved", "allow"), ("claude", "denied", "deny")):
             self.fixture.status = status
-            self.assertEqual(self.send(self.installed(harness), data)["behavior"], expected)
+            command = self.installed(harness)
+            settings = json.loads(hooks._config_path(harness).read_text())
+            hook = settings["hooks"]["PermissionRequest"][-1]["hooks"][0]
+            self.assertEqual(hook.get("onFailure"), "block" if harness == "claude" else None)
+            self.assertEqual(self.send(command, data)["behavior"], expected)
             self.assertEqual(json.loads(self.fixture.request_body["detail"]), json.loads(data))
             self.assertEqual(self.fixture.calls[-2:], ["/api/requests", "/api/requests/request-test"])
 
@@ -132,11 +138,65 @@ class HookProtocolTest(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text()), existing)
         self.assertFalse(profile.exists())
 
+    def test_reinstall_deduplicates_edited_runner_groups_and_preserves_neighbors(self):
+        self.installed("claude")
+        config = hooks._config_path("claude")
+        settings = json.loads(config.read_text())
+        installed = settings["hooks"]["PermissionRequest"][0]["hooks"][0]
+        neighbor = {"type": "command", "command": "echo reviewed"}
+        settings["hooks"]["PermissionRequest"] = [
+            {"matcher": "Bash", "hooks": [{**installed, "timeout": 200}, neighbor]},
+            {"matcher": "Write", "hooks": [installed]},
+        ]
+        config.write_text(json.dumps(settings))
+        self.installed("claude")
+        groups = json.loads(config.read_text())["hooks"]["PermissionRequest"]
+        self.assertEqual(groups, [{"matcher": "Bash", "hooks": [neighbor]}, {"hooks": [installed]}])
+        hooks.configure("claude", False)
+        self.assertEqual(json.loads(config.read_text())["hooks"]["PermissionRequest"],
+                         [{"matcher": "Bash", "hooks": [neighbor]}])
+
     def test_client_rejects_remote_http_or_malformed_origins(self):
         for value in ("http://example.com", "http://localhost@evil.com", "https://example.com/path",
                       "https://x.invalid/?key=example", "https://example.com/#token"):
             with self.assertRaises(client.RelayError):
                 client.Relay(value, "agent-test")
+
+
+class DecisionBindingTest(unittest.TestCase):
+    def setUp(self):
+        self.relay = client.Relay("http://127.0.0.1", "test-agent")
+        self.receipt = {
+            "id": "new", "kind": "approval", "agent_id": "agent",
+            "title": "Run?", "detail": "cmd", "created_at": 100, "expires_at": 110,
+            "status": "pending", "decided_at": None, "reviewer_id": None,
+        }
+        self.approved = {**self.receipt, "status":"approved", "decided_at":105, "reviewer_id":"reviewer"}
+
+    def wait(self):
+        return self.relay.wait("approval", "Run?", "cmd", ttl=10)
+
+    def test_stale_create_receipt_cannot_approve_or_cancel_an_older_identical_request(self):
+        with patch.object(self.relay, "call", return_value=self.approved) as call:
+            with self.assertRaisesRegex(client.RelayError, "creation receipt"):
+                self.wait()
+            self.assertEqual(call.call_count, 1)
+
+    def test_other_request_changed_contents_late_or_unattributed_decisions_cannot_approve(self):
+        for changes in ({"id":"earlier"}, {"agent_id":"agent-two"}, {"detail":"different command"},
+                        {"expires_at":111}, {"decided_at":110}, {"decided_at":99}, {"reviewer_id":None}):
+            with self.subTest(changes=changes):
+                response = {**self.approved, **changes}
+                with patch.object(self.relay, "call", side_effect=[self.receipt, response, {}]) as call:
+                    with self.assertRaises(client.RelayError):
+                        self.wait()
+                    self.assertEqual(call.call_args.args[:2], ("POST", "/api/requests/new/cancel"))
+
+    def test_local_deadline_reached_during_final_poll_cannot_approve(self):
+        with patch.object(self.relay, "call", side_effect=[self.receipt, self.approved, {}]), \
+             patch.object(client.time, "monotonic", side_effect=[20, 21, 30]):
+            with self.assertRaisesRegex(client.RelayError, "deadline"):
+                self.wait()
 
 
 if __name__ == "__main__":

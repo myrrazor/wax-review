@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import stat
@@ -12,6 +13,14 @@ import time
 
 class Conflict(ValueError):
     """Another decision, cancellation or expiration already ended the request."""
+
+
+class DuplicateRequest(Exception):
+    """A logical submission already reserved this key for this agent."""
+
+    def __init__(self, request_id):
+        super().__init__("The idempotency key was already used")
+        self.request_id = request_id
 
 
 _SCHEMA = """
@@ -43,6 +52,12 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE INDEX IF NOT EXISTS requests_agent_status ON requests(agent_id, status);
 CREATE INDEX IF NOT EXISTS requests_status_expiry ON requests(status, expires_at);
+CREATE TABLE IF NOT EXISTS submission_keys (
+    agent_id TEXT NOT NULL REFERENCES identities(id),
+    digest BLOB NOT NULL,
+    request_id TEXT NOT NULL UNIQUE REFERENCES requests(id),
+    PRIMARY KEY (agent_id, digest)
+);
 CREATE TABLE IF NOT EXISTS deliveries (
     id TEXT PRIMARY KEY,
     request_id TEXT NOT NULL REFERENCES requests(id),
@@ -101,9 +116,9 @@ def _require(db, identity, role):
 
 def _expire(db, now):
     db.execute(
-        """UPDATE requests SET status = 'expired', decided_at = ?
+        """UPDATE requests SET status = 'expired', decided_at = expires_at
            WHERE status = 'pending' AND expires_at <= ?""",
-        (now, now),
+        (now,),
     )
 
 
@@ -248,16 +263,30 @@ class Store:
             if not db.execute("DELETE FROM routes WHERE id = ?", (id,)).rowcount:
                 raise KeyError("Unknown route")
 
-    def create(self, agent_id, kind, title, detail, ttl):
-        if kind not in ("approval", "question"):
-            raise ValueError("kind must be approval or question")
-        title = _text(title, "title", 180)
-        detail = _text(detail, "detail", 12000, allow_empty=True)
-        if type(ttl) is not int or not 10 <= ttl <= 3600:
-            raise ValueError("ttl must be an integer between 10 and 3600 seconds")
-        id = _id()
+    def create(self, agent_id, kind, title, detail, ttl, *, idempotency_key=None):
+        digest = None
+        if idempotency_key is not None:
+            if (not isinstance(idempotency_key, str)
+                    or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", idempotency_key)):
+                raise ValueError("Invalid Idempotency-Key")
+            digest = hashlib.sha256(idempotency_key.encode("ascii")).digest()
+
         with self._transaction() as db:
             _require(db, agent_id, "agent")
+            if digest is not None:
+                previous = db.execute(
+                    "SELECT request_id FROM submission_keys WHERE agent_id = ? AND digest = ?",
+                    (agent_id, digest),
+                ).fetchone()
+                if previous:
+                    raise DuplicateRequest(previous["request_id"])
+            if kind not in ("approval", "question"):
+                raise ValueError("kind must be approval or question")
+            title = _text(title, "title", 180)
+            detail = _text(detail, "detail", 12000, allow_empty=True)
+            if type(ttl) is not int or not 10 <= ttl <= 3600:
+                raise ValueError("ttl must be an integer between 10 and 3600 seconds")
+            id = _id()
             now = int(time.time())
             _expire(db, now)
             pending = db.execute(
@@ -271,6 +300,11 @@ class Store:
                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)""",
                 (id, agent_id, kind, title, detail, now, now + ttl),
             )
+            if digest is not None:
+                db.execute(
+                    "INSERT INTO submission_keys(agent_id, digest, request_id) VALUES (?, ?, ?)",
+                    (agent_id, digest, id),
+                )
             # Snapshot current routes. Later additions cannot learn about old requests.
             db.execute(
                 """INSERT INTO deliveries(id, request_id, route_id, route_name)
@@ -304,18 +338,34 @@ class Store:
                     })
             return records
 
-    def decide(self, id, reviewer_id, decision, answer=""):
-        answer = _text(answer, "answer", 8192, allow_empty=True)
+    @contextmanager
+    def _pending(self, id, actor, role):
+        # Sample the deadline after acquiring the writer lock. A waiter can
+        # cross its deadline while another reviewer holds that lock.
         with self._transaction() as db:
-            _require(db, reviewer_id, "reviewer")
+            _require(db, actor, role)
             now = int(time.time())
             row = db.execute(
-                "SELECT kind, status, expires_at FROM requests WHERE id = ?", (id,)
+                "SELECT kind, agent_id, status, expires_at FROM requests WHERE id = ?",
+                (id,),
             ).fetchone()
-            if not row:
+            if not row or (role == "agent" and actor != row["agent_id"]):
                 raise KeyError("Unknown request")
-            if row["status"] != "pending" or row["expires_at"] <= now:
-                raise Conflict("This request is no longer pending")
+            if row["status"] == "pending":
+                if now < row["expires_at"]:
+                    yield db, row, now
+                    return
+                db.execute(
+                    "UPDATE requests SET status = 'expired', decided_at = expires_at WHERE id = ?",
+                    (id,),
+                )
+        # Commit observed expiry before reporting the conflict. Otherwise a
+        # restart and backwards clock adjustment could reopen the request.
+        raise Conflict("This request is no longer pending")
+
+    def decide(self, id, reviewer_id, decision, answer=""):
+        answer = _text(answer, "answer", 8192, allow_empty=True)
+        with self._pending(id, reviewer_id, "reviewer") as (db, row, now):
             allowed = ("approved", "denied") if row["kind"] == "approval" else ("answered", "denied")
             if decision not in allowed:
                 raise ValueError("Invalid decision for this kind of request")
@@ -329,16 +379,7 @@ class Store:
             return _request(db, id)
 
     def cancel(self, id, agent_id):
-        with self._transaction() as db:
-            _require(db, agent_id, "agent")
-            now = int(time.time())
-            row = db.execute(
-                "SELECT agent_id, status, expires_at FROM requests WHERE id = ?", (id,)
-            ).fetchone()
-            if not row or row["agent_id"] != agent_id:
-                raise KeyError("Unknown request")
-            if row["status"] != "pending" or row["expires_at"] <= now:
-                raise Conflict("This request is no longer pending")
+        with self._pending(id, agent_id, "agent") as (db, _, now):
             db.execute("UPDATE requests SET status = 'cancelled', decided_at = ? WHERE id = ?", (now, id))
             return _request(db, id)
 
@@ -362,7 +403,7 @@ class Store:
                 (now,),
             )
             row = db.execute(
-                """SELECT d.id, routes.provider, routes.url, r.id AS request_id, r.kind
+                """SELECT d.id, d.attempts + 1 AS attempt, routes.provider, routes.url, r.id AS request_id, r.kind
                    FROM deliveries d
                    JOIN routes ON routes.id = d.route_id
                    JOIN requests r ON r.id = d.request_id
@@ -380,12 +421,13 @@ class Store:
             )
             return dict(row)
 
-    def finish_delivery(self, id, ok):
+    def finish_delivery(self, id, attempt, ok, retry_after=None):
         with self._transaction() as db:
             row = db.execute(
                 """SELECT d.attempts, r.status AS request_status
                    FROM deliveries d JOIN requests r ON r.id = d.request_id
-                   WHERE d.id = ? AND d.status = 'sending'""", (id,)
+                   WHERE d.id = ? AND d.attempts = ? AND d.status = 'sending'""",
+                (id, attempt),
             ).fetchone()
             if not row:
                 return
@@ -396,7 +438,10 @@ class Store:
                 status = "cancelled"
             else:
                 status = "failed" if attempts >= 4 else "pending"
+            delay = 2 ** attempts
+            if status == "pending" and type(retry_after) is int and retry_after > 0:
+                delay = max(delay, min(retry_after, 3600))
             db.execute(
                 "UPDATE deliveries SET status = ?, available_at = ? WHERE id = ?",
-                (status, int(time.time()) + 2 ** attempts, id),
+                (status, int(time.time()) + delay, id),
             )

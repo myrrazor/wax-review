@@ -7,6 +7,7 @@ let navigation = 0;
 let noticeTimer;
 let filter = "all";
 let issuedCredential = null;
+let stopWatching;
 const sessionChanges =
   typeof BroadcastChannel === "function"
     ? new BroadcastChannel("reviewrelay-login")
@@ -121,6 +122,7 @@ function onSubmit(form, submit, error, fn) {
   });
 }
 async function api(path, method = "GET", body, loginKey) {
+  const session = me;
   let response;
   try {
     response = await fetch("/api/" + path, {
@@ -141,7 +143,7 @@ async function api(path, method = "GET", body, loginKey) {
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && me)
+    if (response.status === 401 && me && me === session && !loginKey)
       clearSession("Your session ended. Enter your token to sign in again.");
     const problem = new Error(
       data.error || "Request failed (" + response.status + ").",
@@ -152,6 +154,7 @@ async function api(path, method = "GET", body, loginKey) {
   return data;
 }
 function clearSession(message) {
+  stopWatching?.();
   issuedCredential = null;
   me = null;
   ++navigation;
@@ -185,7 +188,7 @@ function date(value) {
   );
   return Number.isNaN(t.valueOf())
     ? "—"
-    : t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    : t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
 }
 function badge(status) {
   const known = [
@@ -336,6 +339,7 @@ function layout(page) {
   return main;
 }
 async function render() {
+  stopWatching?.();
   if (!me) return login();
   const turn = ++navigation;
   const match = location.pathname.match(/^\/r\/([^/]+)\/?$/);
@@ -360,8 +364,11 @@ async function render() {
     const data = await api(itemId ? "requests/" + itemId : page);
     if (turn !== navigation) return;
     main.replaceChildren();
-    if (itemId) requestDetails(main, data);
-    else if (page === "routes") routePage(main, data);
+    if (itemId) {
+      if (encodeURIComponent(data.id) !== itemId)
+        throw new Error("The broker returned a different request. Refresh to try again.");
+      requestDetails(main, data);
+    } else if (page === "routes") routePage(main, data);
     else if (page === "identities") accessPage(main, data);
     else requests(main, data);
   } catch (problem) {
@@ -377,6 +384,42 @@ async function render() {
     );
   }
 }
+
+// Each view owns one poll. A delayed result from an old page must never
+// replace the page currently being reviewed, including after back navigation.
+function watchView(main, path, delay, onUpdate, status) {
+  let stopped = false;
+  let checking = false;
+  let timer;
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (document.hidden || checking || stopped || !main.isConnected) return;
+    checking = true;
+    try {
+      const result = await api(path);
+      if (!stopped && main.isConnected) {
+        status.textContent = "";
+        onUpdate(result);
+      }
+    } catch (problem) {
+      if (!stopped && main.isConnected)
+        status.textContent = "Could not refresh the status. " + problem.message;
+    } finally {
+      checking = false;
+      if (!stopped && main.isConnected && !document.hidden)
+        timer = setTimeout(refresh, delay);
+    }
+  };
+  timer = setTimeout(refresh, delay);
+  document.addEventListener("visibilitychange", refresh);
+  stopWatching = () => {
+    stopped = true;
+    stopWatching = undefined;
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", refresh);
+  };
+}
+
 function requests(main, data) {
   const admin = me.role === "admin";
   const select = node(
@@ -428,7 +471,12 @@ function requests(main, data) {
             node(
               "p",
               "meta",
-              [r.agent_name, cap(r.kind), date(r.created_at)].join(" · "),
+              [
+                r.agent_name,
+                cap(r.kind),
+                date(r.created_at),
+                "#" + r.id.slice(0, 8),
+              ].join(" · "),
             ),
           ),
           badge(r.status),
@@ -437,7 +485,9 @@ function requests(main, data) {
   };
   select.addEventListener("change", populate);
   populate();
-  const pending = data.filter((r) => r.status === "pending").length;
+  const pendingLabel = () => data.filter((r) => r.status === "pending").length + " pending";
+  const count = node("h2", "", pendingLabel());
+  const connection = errorBox();
   main.append(
     heading(
       "Requests",
@@ -449,10 +499,17 @@ function requests(main, data) {
     node(
       "section",
       "panel",
-      node("div", "panel-head", node("h2", "", pending + " pending"), select),
+      node("div", "panel-head", count, select),
+      connection,
       rows,
     ),
   );
+  watchView(main, "requests", 8000, (updated) => {
+    if (JSON.stringify(updated) === JSON.stringify(data)) return;
+    data = updated;
+    count.textContent = pendingLabel();
+    populate();
+  }, connection);
 }
 function requestDetails(main, r) {
   document.title = r.title + " · ReviewRelay";
@@ -512,14 +569,35 @@ function requestDetails(main, r) {
     node("p", "meta detail-title", r.id),
     node("h3", "", "Delivery"),
   );
-  if (r.deliveries?.length)
-    for (const d of r.deliveries)
-      aside.append(
+  const deliveries = node("div");
+  function showDeliveries(list) {
+    deliveries.replaceChildren();
+    if (!list?.length) {
+      deliveries.append(node("p", "meta", "No delivery records."));
+      return;
+    }
+    for (const d of list)
+      deliveries.append(
         node("div", "row", node("span", "meta", d.route_name), badge(d.status)),
       );
-  else aside.append(node("p", "meta", "No delivery records."));
-  aside.append(btn("Refresh status", "", render));
+  }
+  showDeliveries(r.deliveries);
+  const connection = errorBox();
+  aside.append(deliveries, connection, btn("Refresh status", "", render));
   main.append(node("div", "detail-grid", detail, aside));
+  if (r.status === "pending") {
+    watchView(main, "requests/" + encodeURIComponent(r.id), 2500, (updated) => {
+      if (updated.id !== r.id) throw new Error("Request ID mismatch.");
+      if (updated.status === "pending") {
+        // Keep the decision form and any unsent answer in place.
+        showDeliveries(updated.deliveries);
+        return;
+      }
+      stopWatching?.();
+      main.replaceChildren();
+      requestDetails(main, updated);
+    }, connection);
+  }
 }
 function decisionForm(box, r) {
   const form = node("form", "form");
@@ -556,7 +634,7 @@ function decisionForm(box, r) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const decision = e.submitter?.value;
-    if (busy || !decision) return;
+    if (busy || !decision || !form.isConnected) return;
     if (decision === "answered" && !answer.value.trim()) {
       error.textContent = "Enter an answer before sending.";
       return;
@@ -568,9 +646,16 @@ function decisionForm(box, r) {
         decision,
         answer: decision === "answered" ? answer.value.trim() : "",
       });
+      if (!form.isConnected) return;
       tell("Decision recorded.");
       render();
     } catch (problem) {
+      if (!form.isConnected) return;
+      if (problem.status === 409) {
+        tell("This request has closed. Showing its recorded outcome.");
+        render();
+        return;
+      }
       error.textContent = problem.message;
     } finally {
       busy = false;
@@ -594,6 +679,7 @@ function removeControl(label, confirmLabel, endpoint) {
       cancel.disabled = true;
       try {
         await api(endpoint, "DELETE");
+        if (!group.isConnected) return;
         tell("Workspace updated.");
         render();
       } catch (problem) {
@@ -715,6 +801,7 @@ function routePage(main, routes) {
         provider: id,
         url: url.value.trim(),
       });
+      if (!form.isConnected) return;
       tell("Chat route connected.");
       render();
     });
@@ -882,11 +969,13 @@ function accessPage(main, identities) {
     node("div", "actions", issue),
   );
   onSubmit(form, issue, error, async () => {
+    const selectedRole = role.value;
     const result = await api("identities", "POST", {
-      role: role.value,
+      role: selectedRole,
       name: name.value.trim(),
     });
-    issuedCredential = { token: result.token, role: role.value };
+    if (!form.isConnected) return;
+    issuedCredential = { token: result.token, role: selectedRole };
     await render();
     window.scrollTo(0, 0);
   });
@@ -902,9 +991,10 @@ function accessPage(main, identities) {
 }
 if (sessionChanges)
   sessionChanges.onmessage = () => {
+    stopWatching?.();
     issuedCredential = null;
     me = null;
-    ++navigation;
+    app.replaceChildren();
     start();
   };
 window.addEventListener("popstate", render);
@@ -912,8 +1002,10 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) window.location.reload();
 });
 async function start() {
+  const turn = ++navigation;
   try {
     const identity = await api("me");
+    if (turn !== navigation) return;
     if (!["admin", "reviewer"].includes(identity.role)) {
       clearSession();
       return;
@@ -921,6 +1013,7 @@ async function start() {
     me = identity;
     render();
   } catch (problem) {
+    if (turn !== navigation) return;
     clearSession(problem.status === 401 ? undefined : problem.message);
   }
 }

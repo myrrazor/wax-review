@@ -13,4 +13,6 @@ Use a ReviewRelay HTTPS address that every reviewer can reach. A localhost link 
 
 ReviewRelay accepts standard commercial Slack, Discord and Google Chat URLs, plus Microsoft Teams Workflows signature URLs on Power Platform or Azure Logic Apps. Legacy Teams connectors, tenant OAuth triggers, arbitrary webhook receivers and sovereign-cloud endpoints require a different adapter. Provider delivery status means the endpoint accepted the notice. Teams workflow execution history can show whether the later post succeeded.
 
+Every notice for one request opens the same decision. An older message continues to open its original request, including its recorded result or expiry. Slow or interrupted delivery can produce a duplicate notice. Discord sends use its confirmation mode. The relay bounds each outbound attempt, and on rate limiting or service unavailability observes a valid provider retry delay of up to one hour while the request is pending.
+
 Remove a route in ReviewRelay to stop new notices. To invalidate the URL itself, delete the provider webhook or disable its workflow in the platform. A webhook URL allows anyone holding it to post to the configured chat. Store it only in ReviewRelay's protected settings and your organization's secret manager.

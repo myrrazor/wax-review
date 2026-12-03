@@ -73,6 +73,35 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(record["reviewer_name"], "reviewer")
         self.assertIn(record["status"], ("approved","denied"))
 
+    def test_duplicate_submission_never_reissues_a_closed_request(self):
+        headers = {"Idempotency-Key": "release-attempt-1"}
+        body = {"kind": "approval", "title": "Review a release"}
+        code, original = self.call("agent", "POST", "/api/requests", body, headers)
+        self.assertEqual(code, 201)
+        path = "/api/requests/" + original["id"]
+        self.assertEqual(self.call("reviewer", "POST", path + "/decision", {"decision": "denied"})[0], 200)
+        code, duplicate = self.call("agent", "POST", "/api/requests", {**body, "title": "Changed"}, headers)
+        self.assertEqual(code, 409)
+        self.assertEqual(duplicate["request_id"], original["id"])
+        self.assertNotIn("status", duplicate)
+        self.assertEqual(len(self.call("admin", "GET", "/api/requests")[1]), 1)
+        self.assertEqual(self.call("agent", "GET", path)[1]["status"], "denied")
+        self.assertEqual(self.call("agent", "POST", "/api/requests", body, {"Idempotency-Key": "bad key"})[0], 400)
+
+    def test_ambiguous_decision_body_is_rejected_without_closing_request(self):
+        _, request = self.call("agent", "POST", "/api/requests", {"kind": "approval", "title": "Review changes"})
+        path = "/api/requests/" + request["id"]
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            conn.request("POST", path + "/decision", b'{"decision":"denied","decision":"approved"}',
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + self.keys["reviewer"]})
+            res = conn.getresponse()
+            self.assertEqual(res.status, 400)
+            res.read()
+        finally:
+            conn.close()
+        self.assertEqual(self.call("agent", "GET", path)[1]["status"], "pending")
+
     def test_question_and_revocation(self):
         _, key = self.call("admin","POST","/api/identities", {"name":"Ada","role":"reviewer"})
         self.keys["ada"] = key["token"]

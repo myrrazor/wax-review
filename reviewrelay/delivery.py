@@ -1,21 +1,48 @@
 """Send private, link-only messages to known chat webhook services."""
 
+from concurrent.futures import Future
+from contextlib import suppress
+from email.utils import parsedate_to_datetime
 import http.client
 import ipaddress
 import json
+import math
 import re
 import socket
 import ssl
+import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
 PROVIDERS = ("slack", "teams", "discord", "googlechat")
 TIMEOUT = 8
 _TLS = ssl.create_default_context()
+_DNS_SLOTS = threading.BoundedSemaphore(8)
 
 
 class DeliveryError(RuntimeError):
     """A safe error to record without exposing webhook credentials."""
+
+    def __init__(self, message, *, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _retry_after(header):
+    if not isinstance(header, str) or len(header) > 96:
+        return None
+    header = header.strip()
+    if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", header):
+        seconds = float(header)
+    else:
+        try:
+            date = parsedate_to_datetime(header)
+            if date.tzinfo is None:
+                return None
+            seconds = date.timestamp() - time.time()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return max(1, min(3600, math.ceil(seconds)))
 
 
 def _query(query, keys):
@@ -102,21 +129,53 @@ def _public_address(address):
     return ip.is_global and not ip.is_multicast
 
 
+def _resolve(host, port, timeout):
+    # getaddrinfo has no cancellation or deadline. A stalled OS resolver may
+    # finish later; only this caller can open a socket, and only before timeout.
+    if not _DNS_SLOTS.acquire(blocking=False):
+        raise DeliveryError("Provider name resolution is busy.")
+    result = Future()
+
+    def lookup():
+        try:
+            result.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except Exception as error:
+            result.set_exception(error)
+        finally:
+            _DNS_SLOTS.release()
+
+    try:
+        threading.Thread(target=lookup, name="webhook-dns", daemon=True).start()
+    except RuntimeError:
+        _DNS_SLOTS.release()
+        raise DeliveryError("Could not start provider name resolution.") from None
+    try:
+        return result.result(timeout=timeout)
+    except TimeoutError:
+        raise DeliveryError("Provider name resolution timed out.") from None
+
+
+def _remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("Provider connection timed out.")
+    return seconds
+
+
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
         # Resolve once. Use that exact address for TCP and the original hostname for TLS.
-        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        deadline = time.monotonic() + self.timeout
+        addresses = _resolve(self.host, self.port, self.timeout)
         if not addresses or any(not _public_address(addr[4][0]) for addr in addresses):
             raise DeliveryError("The provider did not resolve to a public address.")
-        deadline = time.monotonic() + self.timeout
         for family, socktype, proto, _, target in addresses:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+            remaining = _remaining(deadline)
             sock = socket.socket(family, socktype, proto)
             try:
                 sock.settimeout(remaining)
                 sock.connect(target)
+                sock.settimeout(_remaining(deadline))
                 self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
                 return
             except OSError:
@@ -128,16 +187,41 @@ def send(provider, url, kind, review_url):
     """Post one notice. A 2xx means accepted by the provider, not read by a reviewer."""
     parts = urlsplit(validate_url(provider, url))
     target = parts.path + ("?" + parts.query if parts.query else "")
+    if provider == "discord":
+        # Discord's default fire-and-forget mode can acknowledge unsaved messages.
+        target += "?wait=true"
     body = json.dumps(_message(provider, kind, review_url)).encode("utf-8")
     connection = _PinnedHTTPSConnection(parts.hostname, 443, timeout=TIMEOUT, context=_TLS)
+    deadline = time.monotonic() + TIMEOUT
+    timer = None
     try:
+        connection.connect()
+        sock = connection.sock
+
+        def interrupt():
+            # Socket inactivity timeouts alone don't bound a slow response that
+            # trickles in headers. Wake a blocked read or write at the deadline.
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(_remaining(deadline), interrupt)
+        timer.daemon = True
+        timer.start()
         connection.request("POST", target, body, {
             "Content-Type": "application/json; charset=utf-8", "User-Agent": "ReviewRelay/1",
         })
-        status = connection.getresponse().status
-        if not 200 <= status < 300:
-            raise DeliveryError(f"Provider returned HTTP {status}.")
+        response = connection.getresponse()
+        try:
+            if not 200 <= response.status < 300:
+                delay = None
+                if response.status in (429, 503):
+                    delay = _retry_after(response.getheader("Retry-After"))
+                raise DeliveryError(f"Provider returned HTTP {response.status}.", retry_after=delay)
+        finally:
+            response.close()
     except (OSError, http.client.HTTPException):
         raise DeliveryError("The provider could not be reached.") from None
     finally:
+        if timer is not None:
+            timer.cancel()
         connection.close()

@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,13 +16,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import delivery
-from .store import Conflict
+from .store import Conflict, DuplicateRequest
 
 LOG = logging.getLogger("reviewrelay")
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html"), "/static/style.css": ("style.css", "text/css"),
           "/static/app.js": ("app.js", "text/javascript")}
 MAX_BODY = 100_000
+DELIVERY_WORKERS = 4
 
 
 def loopback(host):
@@ -51,6 +53,7 @@ class HTTPError(Exception):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128
 
     def create_session(self, identity):
         session = secrets.token_urlsafe(32)
@@ -100,8 +103,20 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.headers["Content-Length"]
         if not re.fullmatch(r"\d{1,8}", raw) or int(raw) > MAX_BODY:
             raise HTTPError(413, "Request too large.")
+        payload = self.rfile.read(int(raw))
+        if len(payload) != int(raw):
+            raise HTTPError(400, "Incomplete request body.")
+
+        def distinct(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate field")
+                result[key] = value
+            return result
+
         try:
-            obj = json.loads(self.rfile.read(int(raw)))
+            obj = json.loads(payload.decode("utf-8"), object_pairs_hook=distinct)
         except (ValueError, UnicodeError, RecursionError):
             raise HTTPError(400, "Invalid JSON.") from None
         if not isinstance(obj, dict) or not set(obj).issubset(allowed):
@@ -215,7 +230,11 @@ class Handler(BaseHTTPRequestHandler):
             if not tail and verb == "POST":
                 role("agent")
                 b = self.body({"kind", "title", "detail", "ttl"})
-                req = store.create(p["id"], b.get("kind"), b.get("title"), b.get("detail", ""), b.get("ttl", 300))
+                keys = self.headers.get_all("Idempotency-Key", [])
+                if len(keys) > 1:
+                    raise HTTPError(400, "Supply at most one Idempotency-Key.")
+                req = store.create(p["id"], b.get("kind"), b.get("title"), b.get("detail", ""),
+                                   b.get("ttl", 300), idempotency_key=keys[0] if keys else None)
                 return self.reply(201, req)
             if not tail and verb == "GET":
                 role("admin", "reviewer")
@@ -245,6 +264,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "This key does not have permission."})
         except KeyError:
             self.reply(404, {"error": "Not found."})
+        except DuplicateRequest as e:
+            self.reply(409, {"error": "This submission key was already used.", "request_id": e.request_id})
         except Conflict:
             self.reply(409, {"error": "The request is no longer pending."})
         except ValueError as e:
@@ -281,27 +302,44 @@ def work(store, origin, stop):
                 stop.wait(0.4)
                 continue
             ok = False
+            retry_after = None
             try:
                 delivery.send(job["provider"], job["url"], job["kind"], f"{origin}/r/{job['request_id']}")
                 ok = True
+            except delivery.DeliveryError as exc:
+                retry_after = exc.retry_after
+                LOG.warning("Notification failed for delivery %s", job["id"])
             except (ValueError, OSError, RuntimeError):
                 LOG.warning("Notification failed for delivery %s", job["id"])
-            store.finish_delivery(job["id"], ok)
+            store.finish_delivery(job["id"], job["attempt"], ok, retry_after=retry_after)
         except sqlite3.Error:
             LOG.error("Notification queue unavailable")
             stop.wait(1)
 
 
-def serve(store, host, port, public_url):
-    with make_server(host, port, store, public_url) as server:
-        stop = threading.Event()
-        worker = threading.Thread(target=work, args=(store, server.origin, stop), daemon=True)
+@contextmanager
+def dispatchers(store, origin):
+    stop = threading.Event()
+    threads = [
+        threading.Thread(target=work, args=(store, origin, stop), daemon=True,
+                         name=f"reviewrelay-delivery-{number}")
+        for number in range(DELIVERY_WORKERS)
+    ]
+    for worker in threads:
         worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        deadline = time.monotonic() + 10
+        for worker in threads:
+            worker.join(timeout=max(0, deadline - time.monotonic()))
+
+
+def serve(store, host, port, public_url):
+    with make_server(host, port, store, public_url) as server, dispatchers(store, server.origin):
         print(f"ReviewRelay is listening at {server.origin}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
-        finally:
-            stop.set()
-            worker.join(timeout=6)
