@@ -14,17 +14,22 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 The product name is wax-review. The Python package is `wax_review`. The distribution and command are `wax-review`.
 
-Existing installs need these steps, in this order. Do them before running `wax-review` for the first time. Values and files that still use the previous names are not read.
+Existing installs need these steps, in this order. Do steps 1 to 4 before running `wax-review` for the first time. Steps 5 and 6 need the server running. Values and files that still use the previous names are not read.
 
-1. Migrate before running `wax-review` for the first time. If `wax-review` already ran and created an empty `~/.wax-review/server`, remove that empty directory first. Leaving it in place makes `mv` nest the data at `~/.wax-review/server/server/relay.sqlite3`.
+1. Check whether `~/.wax-review/server` already exists and contains files before moving anything. If `wax-review` has not created that directory, continue to step 2. If the directory exists and is empty, remove it with `rmdir`. If it is not empty, for example because `wax-review init` already ran, stop and do not run the `mv` in step 2. That `mv` would nest the data at `~/.wax-review/server/server/relay.sqlite3`. Move the existing directory aside, such as renaming it with `mv` to a backup name that does not already exist, and then continue with step 2.
 
    ```sh
-   if [ -d ~/.wax-review/server ] && [ -z "$(ls -A ~/.wax-review/server)" ]; then
-     rmdir ~/.wax-review/server
+   if [ -d ~/.wax-review/server ]; then
+     if [ -z "$(ls -A ~/.wax-review/server)" ]; then
+       rmdir ~/.wax-review/server
+     else
+       printf '%s\n' "Stop. ~/.wax-review/server is not empty, so do not run mv. It would nest the data at ~/.wax-review/server/server/relay.sqlite3." "Move that directory aside, then continue with step 2. For example:" "  mv ~/.wax-review/server ~/.wax-review/server.backup"
+       exit 1
+     fi
    fi
    ```
 
-2. Create the new parent directory, then move the old server directory. The database file inside it is still `relay.sqlite3`.
+2. Create the new parent directory, then move the old default server directory. The database file inside it is still `relay.sqlite3`. This move applies only to `~/.reviewrelay/server`. A custom `REVIEWRELAY_DATA` path stays where it is.
 
    ```sh
    mkdir -p ~/.wax-review
@@ -33,7 +38,19 @@ Existing installs need these steps, in this order. Do them before running `wax-r
 
    Docker Compose does not use this home directory. The image sets `WAX_REVIEW_DATA=/data`, and Compose still stores the workspace in the `requests` volume mounted at `/data`.
 
-3. Leave `WAX_REVIEW_DATA` unset, or set it to `~/.wax-review/server`. Do not copy `REVIEWRELAY_DATA` into `WAX_REVIEW_DATA`. That value points at the directory you just moved.
+3. Set `WAX_REVIEW_DATA` only when the old data directory was a custom path.
+
+   If `REVIEWRELAY_DATA` was unset, the workspace was in the default directory that step 2 moved. Leave `WAX_REVIEW_DATA` unset.
+
+   If `REVIEWRELAY_DATA` pointed at a custom path that step 2 did not move, set `WAX_REVIEW_DATA` to that same path. If `REVIEWRELAY_DATA` was set to `~/.reviewrelay/server`, the directory step 2 moved, leave `WAX_REVIEW_DATA` unset.
+
+   ```sh
+   if [ -z "${REVIEWRELAY_DATA+x}" ] || [ "$REVIEWRELAY_DATA" = "$HOME/.reviewrelay/server" ] || [ "$REVIEWRELAY_DATA" = "$HOME/.reviewrelay/server/" ] || [ "$REVIEWRELAY_DATA" = '~/.reviewrelay/server' ]; then
+     unset WAX_REVIEW_DATA
+   else
+     export WAX_REVIEW_DATA="$REVIEWRELAY_DATA"
+   fi
+   ```
 
 4. Copy the values of `REVIEWRELAY_PUBLIC_URL`, `REVIEWRELAY_URL`, and `REVIEWRELAY_AGENT_TOKEN` into `WAX_REVIEW_PUBLIC_URL`, `WAX_REVIEW_URL`, and `WAX_REVIEW_AGENT_TOKEN`.
 
@@ -43,22 +60,37 @@ Existing installs need these steps, in this order. Do them before running `wax-r
    export WAX_REVIEW_AGENT_TOKEN="$REVIEWRELAY_AGENT_TOKEN"
    ```
 
-5. Uninstall the old distribution so the stale `reviewrelay` script is not left on `PATH`.
+5. Uninstall the old distribution so the stale `reviewrelay` script is not left on `PATH`. From the repository checkout, install this package so the `wax-review` command exists. `pip install wax-review` is not published. Use `pip install -e .` or `pip install .`.
 
    ```sh
    pip uninstall -y reviewrelay
+   pip install -e .
    ```
 
-   Then run `wax-review` or `python -m wax_review`.
-
-6. `wax-review uninstall` does not remove old `reviewrelay-hook` entries. Remove the old `reviewrelay-hook` entry from `~/.codex/hooks.json` (the `PermissionRequest` entry) and from `~/.claude/settings.json`. Delete the old `reviewrelay-hook` directories, then run the wax-review hook install again.
+   In another terminal, export the `WAX_REVIEW_PUBLIC_URL`, `WAX_REVIEW_URL`, and `WAX_REVIEW_AGENT_TOKEN` values from step 4. If step 3 set `WAX_REVIEW_DATA`, export that same value in this terminal too. Start the server and leave it running:
 
    ```sh
-   python3 - <<'PY'
+   export WAX_REVIEW_PUBLIC_URL="$REVIEWRELAY_PUBLIC_URL"
+   export WAX_REVIEW_URL="$REVIEWRELAY_URL"
+   export WAX_REVIEW_AGENT_TOKEN="$REVIEWRELAY_AGENT_TOKEN"
+   wax-review serve
+   ```
+
+   `python -m wax_review serve` is the same server command.
+
+6. Keep the server from step 5 running, and keep the step 4 exports in this terminal. `wax-review uninstall` does not remove old `reviewrelay-hook` entries. Install the new hooks first. Only after `wax-review install codex` and `wax-review install claude` both succeed, remove the old `reviewrelay-hook` entry from the Codex `hooks.json` `PermissionRequest` list and from the Claude `settings.json`, then delete the old `reviewrelay-hook` directories. A failed install leaves the old hooks in place.
+
+   ```sh
+   (
+     set -e
+     CODEX_HOME="${CODEX_HOME:-$HOME/.codex}" CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" wax-review install codex
+     CODEX_HOME="${CODEX_HOME:-$HOME/.codex}" CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" wax-review install claude
+     python3 - "${CODEX_HOME:-$HOME/.codex}/hooks.json" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" <<'PY'
    import json
+   import sys
    from pathlib import Path
 
-   for raw in ("~/.codex/hooks.json", "~/.claude/settings.json"):
+   for raw in sys.argv[1:]:
        path = Path(raw).expanduser()
        if not path.is_file():
            continue
@@ -87,12 +119,16 @@ Existing installs need these steps, in this order. Do them before running `wax-r
                del settings["hooks"]
        path.write_text(json.dumps(settings, indent=2) + "\n")
    PY
-   rm -rf ~/.codex/reviewrelay-hook ~/.claude/reviewrelay-hook
-   wax-review install codex
-   wax-review install claude
+     if [ -d "${CODEX_HOME:-$HOME/.codex}/reviewrelay-hook" ]; then
+       rm -r "${CODEX_HOME:-$HOME/.codex}/reviewrelay-hook"
+     fi
+     if [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/reviewrelay-hook" ]; then
+       rm -r "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/reviewrelay-hook"
+     fi
+   )
    ```
 
-   From this repository, `python3 -m wax_review install codex` and `python3 -m wax_review install claude` are the same install commands. If `CODEX_HOME` or `CLAUDE_CONFIG_DIR` is set, edit the `hooks.json` or `settings.json` in that directory and delete the `reviewrelay-hook` directory beside it.
+   `python3 -m wax_review install codex` and `python3 -m wax_review install claude` are the same install commands from this repository.
 
 7. Sign in again in the browser. The old `reviewrelay_local` and `__Host-reviewrelay` cookies are rejected with 401.
 
