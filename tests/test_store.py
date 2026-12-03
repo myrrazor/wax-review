@@ -105,8 +105,13 @@ class StoreTest(unittest.TestCase):
             self.store.create(owner, "approval", "Deploy", "production", 40)
         with self.assertRaises(Conflict):
             self.store.decide(request["id"], self.reviewer, "approved")
-        with sqlite3.connect(self.db) as db:
+        db = sqlite3.connect(self.db)
+        try:
             self.assertNotIn(token, "\n".join(db.iterdump()))
+        finally:
+            db.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
 
     def test_fanout_snapshots_and_revocation_cancel_retries(self):
         first = self.store.add_route("First", "slack", "https://example.org/one")
