@@ -144,6 +144,10 @@ fi
 
 - The store revocation test now closes the sqlite connection it opens directly.
 
+### Security
+
+- An administrator can revoke another administrator. Self-revocation is rejected while another administrator remains, the last active administrator cannot be revoked, and `admin-key` retires every previous administrator key immediately.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

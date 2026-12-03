@@ -1,13 +1,18 @@
 """Exercise the HTTP contract via real sockets, with all outbound chat traffic simulated."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from http.client import HTTPConnection
+from io import StringIO
 import json
+import os
+from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
+from wax_review.__main__ import main
 from wax_review.server import make_server, work
 from wax_review.store import Store
 
@@ -143,3 +148,89 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(self.call("reviewer","GET","/api/routes")[0],403)
         self.assertEqual(self.call("agent","POST","/api/requests", {"kind":"approval", "title":"a","agent_id":"other"})[0],400)
         self.assertEqual(self.call("admin","POST","/api/routes", {"provider":"slack","name":"bad","url":"https://localhost/"})[0],400)
+
+    def test_second_administrator_can_revoke_the_first(self):
+        first = self.call("admin", "GET", "/api/me")[1]
+        self.keys["second"] = self.store.issue("admin", "Second administrator")
+        status, body = self.call("second", "DELETE", "/api/identities/" + first["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"revoked": True})
+        self.assertEqual(self.call("admin", "GET", "/api/me")[0], 401)
+        self.assertEqual(self.call("second", "GET", "/api/me")[1]["role"], "admin")
+
+    def test_administrator_cannot_revoke_self(self):
+        self.keys["second"] = self.store.issue("admin", "Second administrator")
+        me = self.call("admin", "GET", "/api/me")[1]
+        status, body = self.call("admin", "DELETE", "/api/identities/" + me["id"])
+        self.assertEqual(status, 400)
+        self.assertIn("another administrator", body["error"].lower())
+        self.assertEqual(self.call("admin", "GET", "/api/me")[0], 200)
+        self.assertEqual(self.call("second", "GET", "/api/me")[0], 200)
+
+    def test_last_administrator_cannot_be_revoked(self):
+        me = self.call("admin", "GET", "/api/me")[1]
+        status, body = self.call("admin", "DELETE", "/api/identities/" + me["id"])
+        self.assertEqual(status, 400)
+        self.assertIn("active administrator", body["error"].lower())
+        self.assertEqual(self.call("admin", "GET", "/api/me")[0], 200)
+        with self.assertRaisesRegex(ValueError, "active administrator"):
+            self.store.revoke(me["id"])
+        self.assertEqual(self.store.active_identity(me["id"])["role"], "admin")
+
+    def test_access_page_offers_revoke_for_another_administrator(self):
+        source = Path(__file__).resolve().parents[1].joinpath("wax_review", "static", "app.js").read_text()
+        start = source.index("function accessPage")
+        body = source[start:source.index("if (sessionChanges)", start)]
+        self.assertNotIn('person.role === "admin"', body)
+        self.assertIn("person.id === me.id", body)
+        self.assertIn('"Revoke"', body)
+
+    def test_admin_key_rotation_rejects_the_previous_key(self):
+        previous_mask = os.umask(0o077)
+        os.umask(previous_mask)
+        self.addCleanup(os.umask, previous_mask)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        database = Path(directory.name) / "relay.sqlite3"
+        Store(database)
+
+        def command():
+            output = StringIO()
+            with redirect_stdout(output):
+                status = main(["--data", directory.name, "admin-key"])
+            self.assertEqual(status, 0)
+            key = output.getvalue().splitlines()[-1]
+            self.assertTrue(key.startswith("rr_"))
+            self.assertEqual(len(key), 46)
+            return key
+
+        first = command()
+        store = Store(database)
+        self.assertEqual(store.authenticate(first)["role"], "admin")
+        extra = store.issue("admin", "Extra administrator")
+        agent = store.issue("agent", "Build")
+        server = make_server("127.0.0.1", 0, store)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        def request(key):
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                conn.request("GET", "/api/me", headers={"Authorization": "Bearer " + key})
+                res = conn.getresponse()
+                payload = res.read()
+                return res.status, payload
+            finally:
+                conn.close()
+
+        second = command()
+        self.assertEqual(request(first)[0], 401)
+        self.assertIsNone(store.authenticate(extra))
+        status, payload = request(second)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)["role"], "admin")
+        self.assertEqual(store.authenticate(agent)["role"], "agent")
+        admins = [item for item in store.identities() if item["role"] == "admin"]
+        self.assertEqual(len(admins), 1)

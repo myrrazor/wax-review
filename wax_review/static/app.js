@@ -923,14 +923,14 @@ function accessPage(main, identities) {
       ),
     );
   for (const person of identities) {
-    const control =
-      person.role === "admin" || person.id === me.id
-        ? null
-        : removeControl(
-            "Revoke",
-            "Revoke credential",
-            "identities/" + encodeURIComponent(person.id),
-          );
+    const signedIn = person.id === me.id;
+    const control = signedIn
+      ? null
+      : removeControl(
+          "Revoke",
+          "Revoke credential",
+          "identities/" + encodeURIComponent(person.id),
+        );
     members.append(
       node(
         "div",
@@ -939,7 +939,11 @@ function accessPage(main, identities) {
           "div",
           "",
           node("h3", "row-title", person.name),
-          node("p", "meta", cap(person.role)),
+          node(
+            "p",
+            "meta",
+            cap(person.role) + (signedIn ? " · signed in" : ""),
+          ),
         ),
         control,
       ),

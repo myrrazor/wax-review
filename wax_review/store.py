@@ -171,18 +171,39 @@ class Store:
         finally:
             db.close()
 
-    def issue(self, role, name, *, admin_id=None):
+    def _credential(self, role, name):
         if role not in ("admin", "agent", "reviewer"):
             raise ValueError("Unknown credential role")
         name = _text(name, "name", 80).strip()
         raw = "rr_" + secrets.token_urlsafe(32)
         digest = hashlib.sha256(raw.encode()).digest()
+        return name, raw, digest
+
+    def issue(self, role, name, *, admin_id=None):
+        name, raw, digest = self._credential(role, name)
         with self._transaction() as db:
             if admin_id is not None:
                 _require(db, admin_id, "admin")
             db.execute(
                 "INSERT INTO identities(id, name, role, digest) VALUES (?, ?, ?, ?)",
                 (_id(), name, role, digest),
+            )
+        return raw
+
+    def rotate_admin_key(self, name):
+        """Issue one administrator key and retire every previous administrator digest."""
+        name, raw, digest = self._credential("admin", name)
+        with self._transaction() as db:
+            new_id = _id()
+            db.execute(
+                "INSERT INTO identities(id, name, role, digest) VALUES (?, ?, ?, ?)",
+                (new_id, name, "admin", digest),
+            )
+            # The new key is already active, so retiring the others cannot leave zero.
+            db.execute(
+                """UPDATE identities SET revoked = 1, digest = NULL
+                   WHERE role = 'admin' AND revoked = 0 AND id != ?""",
+                (new_id,),
             )
         return raw
 
@@ -215,6 +236,20 @@ class Store:
         with self._transaction() as db:
             if admin_id is not None:
                 _require(db, admin_id, "admin")
+            row = db.execute(
+                "SELECT role FROM identities WHERE id = ? AND revoked = 0",
+                (id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Unknown credential")
+            if row["role"] == "admin":
+                active = db.execute(
+                    "SELECT COUNT(*) FROM identities WHERE role = 'admin' AND revoked = 0"
+                ).fetchone()[0]
+                if active <= 1:
+                    raise ValueError("At least one active administrator must remain.")
+            if admin_id is not None and admin_id == id:
+                raise ValueError("Use another administrator key to revoke this one.")
             changed = db.execute(
                 "UPDATE identities SET revoked = 1, digest = NULL WHERE id = ? AND revoked = 0",
                 (id,),

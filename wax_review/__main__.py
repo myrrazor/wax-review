@@ -20,7 +20,7 @@ def main(argv=None):
                         help="server data directory (default: ~/.wax-review/server)")
     cmds = parser.add_subparsers(dest="command", required=True)
     cmds.add_parser("init", help="create a workspace and print its initial administrator key")
-    cmds.add_parser("admin-key", help="issue a recovery administrator key on the broker host")
+    cmds.add_parser("admin-key", help="retire previous administrator keys and print a new one")
     server = cmds.add_parser("serve", help="start the broker and web inbox")
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=3000)
@@ -41,7 +41,10 @@ def main(argv=None):
             parser.error("Workspace already exists. Use admin-key for recovery.")
     store = Store(str(path))
     if opts.command in ("init", "admin-key"):
-        key = store.issue("admin", "Workspace administrator")
+        if opts.command == "admin-key":
+            key = store.rotate_admin_key("Workspace administrator")
+        else:
+            key = store.issue("admin", "Workspace administrator")
         print("Administrator access key (store privately):")
         print(key)
         return 0
