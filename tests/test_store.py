@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reviewrelay.store import Conflict, DuplicateRequest, Store
+from wax_review.store import Conflict, DuplicateRequest, Store
 
 
 class StoreTest(unittest.TestCase):
@@ -45,10 +45,10 @@ class StoreTest(unittest.TestCase):
 
     def test_expiry_survives_restart_and_blocks_late_action_and_notice(self):
         self.store.add_route("Room", "slack", "https://example.org/a")
-        with patch("reviewrelay.store.time.time", return_value=1000):
+        with patch("wax_review.store.time.time", return_value=1000):
             request = self.request(ttl=10)["id"]
         store = Store(self.db)
-        with patch("reviewrelay.store.time.time", return_value=1010):
+        with patch("wax_review.store.time.time", return_value=1010):
             with self.assertRaises(Conflict):
                 store.decide(request, self.reviewer, "approved")
             self.assertIsNone(store.claim_delivery())
@@ -57,15 +57,15 @@ class StoreTest(unittest.TestCase):
 
     def test_old_links_cannot_change_new_request_after_restart_or_clock_adjustment(self):
         self.store.add_route("Room", "slack", "https://example.org/a")
-        with patch("reviewrelay.store.time.time", return_value=1000):
+        with patch("wax_review.store.time.time", return_value=1000):
             old = self.request(ttl=10)
             overlapping = self.request(ttl=120)
             self.store.decide(overlapping["id"], self.reviewer, "denied")
-        with patch("reviewrelay.store.time.time", return_value=1010):
+        with patch("wax_review.store.time.time", return_value=1010):
             with self.assertRaises(Conflict):
                 self.store.decide(old["id"], self.reviewer, "approved")
         reopened = Store(self.db)
-        with patch("reviewrelay.store.time.time", return_value=1005):
+        with patch("wax_review.store.time.time", return_value=1005):
             current = reopened.create(self.agent, "approval", old["title"], old["detail"], 120)
             self.assertNotEqual(current["id"], old["id"])
             for state in (old, overlapping):
@@ -134,20 +134,20 @@ class StoreTest(unittest.TestCase):
 
     def test_outbox_recovers_after_abandoned_attempt_and_eventually_stops(self):
         self.store.add_route("Room", "slack", "https://example.org/a")
-        with patch("reviewrelay.store.time.time", return_value=1000):
+        with patch("wax_review.store.time.time", return_value=1000):
             request = self.request()
             first = self.store.claim_delivery()
-        with patch("reviewrelay.store.time.time", return_value=1001):
+        with patch("wax_review.store.time.time", return_value=1001):
             self.assertIsNone(self.store.claim_delivery())
         for attempt, moment in enumerate((1060, 1070, 1090), start=2):
             restarted = Store(self.db)
-            with patch("reviewrelay.store.time.time", return_value=moment):
+            with patch("wax_review.store.time.time", return_value=moment):
                 retried = restarted.claim_delivery()
                 self.assertEqual(retried, {**first, "attempt": attempt})
                 restarted.finish_delivery(first["id"], first["attempt"], True)  # stale worker
                 self.assertEqual(restarted.get(request["id"])["deliveries"][0]["status"], "sending")
                 restarted.finish_delivery(retried["id"], retried["attempt"], False)
-        with patch("reviewrelay.store.time.time", return_value=1300):
+        with patch("wax_review.store.time.time", return_value=1300):
             self.assertIsNone(self.store.claim_delivery())
             self.assertEqual(self.store.get(request["id"])["deliveries"][0]["status"], "failed")
 
@@ -178,10 +178,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(len(restarted.inbox()), 1)
         self.assertEqual(len(restarted.get(original_id)["deliveries"]), 1)
         other = self.credential("agent")["id"]
-        with patch("reviewrelay.store.time.time", return_value=1000):
+        with patch("wax_review.store.time.time", return_value=1000):
             independent = restarted.create(other, "question", "Region?", "", 10, idempotency_key=key)
         self.assertNotEqual(independent["id"], original_id)
-        with patch("reviewrelay.store.time.time", return_value=1020):
+        with patch("wax_review.store.time.time", return_value=1020):
             self.assertEqual(restarted.get(independent["id"])["status"], "expired")
             with self.assertRaises(DuplicateRequest):
                 restarted.create(other, "question", "Region?", "", 10, idempotency_key=key)
@@ -192,16 +192,16 @@ class StoreTest(unittest.TestCase):
     def test_provider_retry_after_delays_retry_for_that_route_only(self):
         self.store.add_route("Busy", "slack", "https://example.org/a")
         self.store.add_route("Ready", "discord", "https://example.org/b")
-        with patch("reviewrelay.store.time.time", return_value=1000):
+        with patch("wax_review.store.time.time", return_value=1000):
             self.request()
             first = self.store.claim_delivery()
             self.store.finish_delivery(first["id"], first["attempt"], False, retry_after=120)
             second = self.store.claim_delivery()
             self.assertNotEqual(first["id"], second["id"])
             self.store.finish_delivery(second["id"], second["attempt"], True)
-        with patch("reviewrelay.store.time.time", return_value=1119):
+        with patch("wax_review.store.time.time", return_value=1119):
             self.assertIsNone(self.store.claim_delivery())
-        with patch("reviewrelay.store.time.time", return_value=1120):
+        with patch("wax_review.store.time.time", return_value=1120):
             retry = self.store.claim_delivery()
             self.assertEqual(retry["id"], first["id"])
             self.assertEqual(retry["attempt"], first["attempt"] + 1)

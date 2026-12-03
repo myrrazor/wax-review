@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from reviewrelay.server import make_server, work
-from reviewrelay.store import Store
+from wax_review.server import make_server, work
+from wax_review.store import Store
 
 
 class BrokerTest(unittest.TestCase):
@@ -50,7 +50,7 @@ class BrokerTest(unittest.TestCase):
         posted = []
         def capture(provider, url, kind, review_url):
             posted.append((provider, kind, review_url))
-        with patch("reviewrelay.delivery.send", side_effect=capture):
+        with patch("wax_review.delivery.send", side_effect=capture):
             worker = threading.Thread(target=work, args=(self.store, self.server.origin, stop))
             worker.start()
             try:

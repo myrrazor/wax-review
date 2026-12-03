@@ -208,7 +208,7 @@ def send(provider, url, kind, review_url):
         timer.daemon = True
         timer.start()
         connection.request("POST", target, body, {
-            "Content-Type": "application/json; charset=utf-8", "User-Agent": "ReviewRelay/1",
+            "Content-Type": "application/json; charset=utf-8", "User-Agent": "wax-review/1",
         })
         response = connection.getresponse()
         try:

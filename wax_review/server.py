@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from . import delivery
 from .store import Conflict, DuplicateRequest
 
-LOG = logging.getLogger("reviewrelay")
+LOG = logging.getLogger("wax_review")
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html"), "/static/style.css": ("style.css", "text/css"),
           "/static/app.js": ("app.js", "text/javascript")}
@@ -68,7 +68,7 @@ class Server(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ReviewRelay"
+    server_version = "wax-review"
     sys_version = ""
 
     def setup(self):
@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     def cookie_name(self):
-        return "__Host-reviewrelay" if self.server.origin.startswith("https://") else "reviewrelay_local"
+        return "__Host-wax-review" if self.server.origin.startswith("https://") else "wax-review_local"
 
     def cookie_digest(self):
         jar = SimpleCookie()
@@ -322,7 +322,7 @@ def dispatchers(store, origin):
     stop = threading.Event()
     threads = [
         threading.Thread(target=work, args=(store, origin, stop), daemon=True,
-                         name=f"reviewrelay-delivery-{number}")
+                         name=f"wax-review-delivery-{number}")
         for number in range(DELIVERY_WORKERS)
     ]
     for worker in threads:
@@ -338,7 +338,7 @@ def dispatchers(store, origin):
 
 def serve(store, host, port, public_url):
     with make_server(host, port, store, public_url) as server, dispatchers(store, server.origin):
-        print(f"ReviewRelay is listening at {server.origin}", flush=True)
+        print(f"wax-review is listening at {server.origin}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

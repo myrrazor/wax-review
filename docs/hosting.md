@@ -1,6 +1,6 @@
-# Put ReviewRelay online for your team
+# Put wax-review online for your team
 
-Host one ReviewRelay workspace at an HTTPS address your teammates can open from chat. Everyone with a **Reviewer** key can read and decide every request in that workspace. Use separate workspaces for teams that need different access.
+Host one wax-review workspace at an HTTPS address your teammates can open from chat. Everyone with a **Reviewer** key can read and decide every request in that workspace. Use separate workspaces for teams that need different access.
 
 ## 1. Start the server
 
@@ -12,7 +12,7 @@ You’ll need a server with Docker and Docker Compose, a copy of this repository
    RELAY_DOMAIN=relay.example.com
    ```
 
-2. In that folder, run these commands **once** to build ReviewRelay and create the workspace.
+2. In that folder, run these commands **once** to build wax-review and create the workspace.
 
    ```sh
    docker compose build

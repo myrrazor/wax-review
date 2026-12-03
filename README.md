@@ -1,6 +1,6 @@
-# ReviewRelay
+# wax-review
 
-Let your coding agent ask for permission in the chats your team already uses. ReviewRelay works with **Codex, Claude Code, and custom agents**. It can send the same request to Slack, Microsoft Teams, Discord, and Google Chat.
+Let your coding agent ask for permission in the chats your team already uses. wax-review works with **Codex, Claude Code, and custom agents**. It can send the same request to Slack, Microsoft Teams, Discord, and Google Chat.
 
 Say Codex asks, **“Run the unit tests?”** Your team gets a link in Slack and Teams. One reviewer opens it, reads the command, and chooses **Approve once** or **Deny**. The waiting agent gets their decision. Anyone opening the other link sees the same result. An expired link always belongs to the old request.
 
@@ -13,8 +13,8 @@ Say Codex asks, **“Run the unit tests?”** Your team gets a link in Slack and
 You need Python 3.10 or newer and a copy of this repository. Open a terminal in the folder containing this README and run:
 
 ```sh
-python3 -m reviewrelay init
-python3 -m reviewrelay serve
+python3 -m wax_review init
+python3 -m wax_review serve
 ```
 
 Save the administrator key printed by the first command. Leave the second command running and open [your local workspace](http://127.0.0.1:3000). The [first approval walkthrough](docs/first-approval.md) shows you how to send a harmless request and see the answer in your terminal. You can try it before connecting a chat account or installing a coding agent.

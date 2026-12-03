@@ -74,7 +74,7 @@ def run(harness, profile=None):
             raise ValueError("Hook input is too large.")
         decision = _process(harness, client.decode_json(raw), relay)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, KeyboardInterrupt, client.RelayError):
-        decision = {"behavior": "deny", "message": "ReviewRelay did not receive a valid approval or answer."}
+        decision = {"behavior": "deny", "message": "wax-review did not receive a valid approval or answer."}
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
     return 0  # Both hosts use structured JSON on stdout for a denial.
 
@@ -110,8 +110,8 @@ def _config_path(harness):
 
 
 def _agent_profile():
-    url = os.environ.get("REVIEWRELAY_URL")
-    token = os.environ.get("REVIEWRELAY_AGENT_TOKEN")
+    url = os.environ.get("WAX_REVIEW_URL")
+    token = os.environ.get("WAX_REVIEW_AGENT_TOKEN")
     if sys.stdin.isatty():
         if not url:
             url = input("Broker URL [http://127.0.0.1:3000]: ").strip() or "http://127.0.0.1:3000"
@@ -154,7 +154,7 @@ def configure(harness, install):
         raise ValueError("Automatic hook installation supports macOS and Linux.")
     import fcntl
     config = _config_path(harness)
-    private = config.parent / "reviewrelay-hook"
+    private = config.parent / "wax-review-hook"
     profile = private / "agent.json"
     runner = private / "hooks.py"
     credentials = _agent_profile() if install else None
@@ -208,7 +208,7 @@ def configure(harness, install):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="reviewrelay")
+    parser = argparse.ArgumentParser(prog="wax-review")
     parser.add_argument("action", choices=["hook", "install", "uninstall"])
     parser.add_argument("harness", choices=["claude", "codex"])
     parser.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
@@ -221,11 +221,11 @@ def main(argv=None):
         print("Setup cancelled.", file=sys.stderr)
         return 1
     except (OSError, ValueError, TypeError, KeyError, client.RelayError) as exc:
-        print(f"ReviewRelay setup: {exc}", file=sys.stderr)
+        print(f"wax-review setup: {exc}", file=sys.stderr)
         return 1
-    print(f"{args.harness}: ReviewRelay hook {args.action}ed. Restart the agent.")
+    print(f"{args.harness}: wax-review hook {args.action}ed. Restart the agent.")
     if args.action == "install" and args.harness == "codex":
-        print("Open /hooks in Codex and trust the ReviewRelay PermissionRequest command.")
+        print("Open /hooks in Codex and trust the wax-review PermissionRequest command.")
     return 0
 
 

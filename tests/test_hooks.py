@@ -11,7 +11,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from reviewrelay import client, hooks
+from wax_review import client, hooks
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -57,8 +57,8 @@ class HookProtocolTest(unittest.TestCase):
         self.claude_dir = self.root / "Owner's settings"
         self.env = dict(CLAUDE_CONFIG_DIR=str(self.claude_dir),
                         CODEX_HOME=str(self.root / "codex"),
-                        REVIEWRELAY_URL=f"http://127.0.0.1:{self.fixture.server_port}",
-                        REVIEWRELAY_AGENT_TOKEN="agent-test")
+                        WAX_REVIEW_URL=f"http://127.0.0.1:{self.fixture.server_port}",
+                        WAX_REVIEW_AGENT_TOKEN="agent-test")
         ctx = patch.dict(os.environ, self.env)
         ctx.start()
         self.addCleanup(ctx.stop)
@@ -71,7 +71,7 @@ class HookProtocolTest(unittest.TestCase):
     def send(self, command, data):
         # Simulate a project that sets a different relay and supplies a shadow client module.
         (self.root / "client.py").write_text("raise AssertionError('imported from workspace')")
-        env = {**os.environ, "REVIEWRELAY_URL": "http://127.0.0.1:1", "PYTHONPATH": str(self.root)}
+        env = {**os.environ, "WAX_REVIEW_URL": "http://127.0.0.1:1", "PYTHONPATH": str(self.root)}
         proc = subprocess.run(command, input=data, text=True, capture_output=True,
                               cwd=self.root, timeout=8, env=env, check=True)
         self.assertNotIn("agent-test", proc.stdout + proc.stderr)
@@ -132,7 +132,7 @@ class HookProtocolTest(unittest.TestCase):
         self.installed("claude")
         self.installed("claude")
         self.assertEqual(len(json.loads(path.read_text())["hooks"]["PermissionRequest"]), 2)
-        profile = self.claude_dir / "reviewrelay-hook" / "agent.json"
+        profile = self.claude_dir / "wax-review-hook" / "agent.json"
         self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
         hooks.configure("claude", False)
         self.assertEqual(json.loads(path.read_text()), existing)

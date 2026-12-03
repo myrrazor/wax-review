@@ -10,7 +10,7 @@ let issuedCredential = null;
 let stopWatching;
 const sessionChanges =
   typeof BroadcastChannel === "function"
-    ? new BroadcastChannel("reviewrelay-login")
+    ? new BroadcastChannel("wax-review-login")
     : null;
 
 const providers = {
@@ -138,7 +138,7 @@ async function api(path, method = "GET", body, loginKey) {
     });
   } catch {
     throw new Error(
-      "ReviewRelay could not be reached. Check the connection and try again.",
+      "wax-review could not be reached. Check the connection and try again.",
     );
   }
   const data = await response.json().catch(() => ({}));
@@ -176,7 +176,7 @@ function go(path) {
   render();
 }
 function brand() {
-  return node("div", "brand", node("span", "mark"), "ReviewRelay");
+  return node("div", "brand", node("span", "mark"), "wax-review");
 }
 function cap(word) {
   return word ? word[0].toUpperCase() + word.slice(1) : "Unknown";
@@ -226,7 +226,7 @@ function empty(title, body, extra) {
   );
 }
 function login(message) {
-  document.title = "Sign in · ReviewRelay";
+  document.title = "Sign in · wax-review";
   const control = input("password");
   control.autocomplete = "current-password";
   control.autocapitalize = "none";
@@ -357,7 +357,7 @@ async function render() {
     identities: "Access",
   };
   document.title =
-    (match ? "Request details" : titles[page]) + " · ReviewRelay";
+    (match ? "Request details" : titles[page]) + " · wax-review";
   main.append(node("p", "muted", "Loading…"));
   try {
     const itemId = match && encodeURIComponent(decodeURIComponent(match[1]));
@@ -512,7 +512,7 @@ function requests(main, data) {
   }, connection);
 }
 function requestDetails(main, r) {
-  document.title = r.title + " · ReviewRelay";
+  document.title = r.title + " · wax-review";
   main.append(
     localLink("← All requests", "/", "back"),
     node(
@@ -850,12 +850,12 @@ function credentialCard() {
       node(
         "p",
         "muted",
-        "On the agent machine, run the matching installer from the ReviewRelay checkout or its installed Python environment.",
+        "On the agent machine, run the matching installer from the wax-review checkout or its installed Python environment.",
       ),
       node(
         "pre",
         "detail-text",
-        "python -m reviewrelay install codex\npython -m reviewrelay install claude",
+        "python -m wax_review install codex\npython -m wax_review install claude",
       ),
       node(
         "p",

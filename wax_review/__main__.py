@@ -14,17 +14,17 @@ def main(argv=None):
         from .hooks import main as hook
         return hook(args)
 
-    parser = argparse.ArgumentParser(prog="reviewrelay", description="Route approval requests to your team's chats.",
+    parser = argparse.ArgumentParser(prog="wax-review", description="Route approval requests to your team's chats.",
         epilog="Agent commands: ask, approve, install, uninstall, hook. Use COMMAND --help for details.")
-    parser.add_argument("--data", type=Path, default=Path(os.environ.get("REVIEWRELAY_DATA", "~/.reviewrelay/server")).expanduser(),
-                        help="server data directory (default: ~/.reviewrelay/server)")
+    parser.add_argument("--data", type=Path, default=Path(os.environ.get("WAX_REVIEW_DATA", "~/.wax-review/server")).expanduser(),
+                        help="server data directory (default: ~/.wax-review/server)")
     cmds = parser.add_subparsers(dest="command", required=True)
     cmds.add_parser("init", help="create a workspace and print its initial administrator key")
     cmds.add_parser("admin-key", help="issue a recovery administrator key on the broker host")
     server = cmds.add_parser("serve", help="start the broker and web inbox")
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=3000)
-    server.add_argument("--public-url", default=os.environ.get("REVIEWRELAY_PUBLIC_URL"), help="canonical HTTPS origin behind the reverse proxy")
+    server.add_argument("--public-url", default=os.environ.get("WAX_REVIEW_PUBLIC_URL"), help="canonical HTTPS origin behind the reverse proxy")
     opts = parser.parse_args(args)
     from .store import Store
     os.umask(0o077)

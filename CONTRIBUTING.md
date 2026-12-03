@@ -5,13 +5,13 @@
 Use Python 3.10 or newer. The broker, hooks, and tests use the Python standard library only. Run commands from the repository root so Python can import this checkout:
 
 ```sh
-python3 -m reviewrelay init
-python3 -m reviewrelay serve
+python3 -m wax_review init
+python3 -m wax_review serve
 ```
 
 `init` prints an administrator key. Store it privately. `serve` listens on `127.0.0.1:3000` by default. The README walks through a first local approval.
 
-To install the `reviewrelay` console script into an environment, run `python3 -m pip install -e .` from the repository root.
+To install the `wax-review` console script into an environment, run `python3 -m pip install -e .` from the repository root.
 
 ## Tests
 

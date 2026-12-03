@@ -1,5 +1,5 @@
 **
-!reviewrelay/
-!reviewrelay/**
-reviewrelay/**/__pycache__/
-reviewrelay/**/*.pyc
+!wax_review/
+!wax_review/**
+wax_review/**/__pycache__/
+wax_review/**/*.pyc

@@ -44,7 +44,7 @@ Keys are scoped to the agent, survive server restarts, and accept 1–128 ASCII 
 
 ## Build your own reviewer screen
 
-ReviewRelay includes a [browser review page](reviewing.md). A custom screen can submit `POST /api/requests/{id}/decision` using a **reviewer** key with one of these bodies:
+wax-review includes a [browser review page](reviewing.md). A custom screen can submit `POST /api/requests/{id}/decision` using a **reviewer** key with one of these bodies:
 
 | Reviewer chooses | JSON body |
 | --- | --- |

@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-python3 -m compileall -q reviewrelay tests
+python3 -m compileall -q wax_review tests
 PYTHONPATH=. python3 -W default -m unittest discover -v -s tests
 if ! test -f SECURITY.md; then
   echo "SECURITY.md is missing" >&2
