@@ -1,18 +1,35 @@
-# Connect a chat
+# Send requests to a chat
 
-Add a destination in ReviewRelay, choose its platform, give it a recognizable name, and paste the webhook URL from the platform. Repeat for every channel that should receive each new request. ReviewRelay posts a short notice with a link. The reviewer opens it in a browser and authenticates to read the request, answer a question, or approve or deny an action.
+A **route** is a chat that receives review links. You can add several. For example, add a Slack channel and a Teams chat, and reviewers in either place can open the same request. The first valid decision closes it everywhere.
 
-Use a ReviewRelay HTTPS address that every reviewer can reach. A localhost link works only on the machine hosting ReviewRelay. The chat platform needs no inbound access to the relay.
+## 1. Get a webhook URL
 
-| Platform | Get the destination URL |
+A webhook URL lets ReviewRelay post to the chat you choose. Follow the steps for **one** platform. Keep the URL private, since anyone holding it can post to that chat.
+
+| Platform | Where to find the URL |
 | --- | --- |
-| Slack | In [Slack app settings](https://api.slack.com/apps), create or select an app in your workspace. Select **Incoming Webhooks**, enable it, choose **Add New Webhook to Workspace**, select the channel, and authorize. Copy its webhook URL. For private channels, the person authorizing must be a member. [Slack instructions](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) |
-| Microsoft Teams | Open **Workflows** from the chat or channel menu. Pick a template that posts a webhook alert to that chat or channel, sign in, select the destination and create it. Copy the HTTP POST URL from the trigger **When a Teams webhook request is received**. Use the **Anyone** authentication option, which accepts a request signed by the secret in the URL. ReviewRelay does not acquire tenant OAuth tokens. Tenant policies can restrict this template. Consider adding a co-owner so the workflow survives staff changes. [Microsoft instructions](https://support.microsoft.com/en-us/office/send-messages-in-teams-using-incoming-webhooks-323660ec-12ca-40b1-a1d3-a3df47e808c4) |
-| Discord | Open **Server Settings → Integrations → Webhooks**, choose **New Webhook**, set the target text channel, save, and **Copy Webhook URL**. You need permission to manage webhooks there. [Discord instructions](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) |
-| Google Chat | Open the space, click its name, choose **Apps & integrations → Add webhooks**, give the webhook a name and save. Copy the full URL, including the key and token. Your Workspace admin must allow incoming webhooks. [Google Chat instructions](https://developers.google.com/workspace/chat/quickstart/webhooks) |
+| **Slack** | Open [Slack app settings](https://api.slack.com/apps). Create or select an app, enable **Incoming Webhooks**, and choose **Add New Webhook to Workspace**. Select the channel, allow access and copy the URL. For a private channel, you must be a member. [Slack instructions](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) |
+| **Microsoft Teams** | In your chat or channel, open **Workflows**. Choose a template that posts a webhook alert, select the destination, and save. For **When a Teams webhook request is received**, choose **Anyone** and copy its HTTP POST URL. This setting lets ReviewRelay post notices. Reviewers still need to sign in to decide. [Teams instructions](https://support.microsoft.com/en-us/office/send-messages-in-teams-using-incoming-webhooks-323660ec-12ca-40b1-a1d3-a3df47e808c4) |
+| **Discord** | Open **Server Settings → Integrations → Webhooks → New Webhook**. Select the text channel, save, and choose **Copy Webhook URL**. You need permission to manage webhooks. [Discord instructions](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) |
+| **Google Chat** | Open your space and click its name. Choose **Apps & integrations → Add webhooks**, give it a name and save. Copy the whole URL, including its key and token. Your Workspace administrator must allow webhooks. [Google Chat instructions](https://developers.google.com/workspace/chat/quickstart/webhooks) |
 
-ReviewRelay accepts standard commercial Slack, Discord and Google Chat URLs, plus Microsoft Teams Workflows signature URLs on Power Platform or Azure Logic Apps. Legacy Teams connectors, tenant OAuth triggers, arbitrary webhook receivers and sovereign-cloud endpoints require a different adapter. Provider delivery status means the endpoint accepted the notice. Teams workflow execution history can show whether the later post succeeded.
+## 2. Add it to ReviewRelay
 
-Every notice for one request opens the same decision. An older message continues to open its original request, including its recorded result or expiry. Slow or interrupted delivery can produce a duplicate notice. Discord sends use its confirmation mode. The relay bounds each outbound attempt, and on rate limiting or service unavailability observes a valid provider retry delay of up to one hour while the request is pending.
+1. Sign in as an administrator and open **Chat routes**.
+2. Under **Add a route**, choose your platform.
+3. Enter a **Route name** you'll recognize, such as `Engineering Slack`. Paste the **Webhook URL** and select **Connect route**.
 
-Remove a route in ReviewRelay to stop new notices. To invalidate the URL itself, delete the provider webhook or disable its workflow in the platform. A webhook URL allows anyone holding it to post to the configured chat. Store it only in ReviewRelay's protected settings and your organization's secret manager.
+Your destination appears under **Connected routes**. Repeat for another chat if you like. New requests go to the routes connected when the request is created.
+
+## 3. Try it
+
+Send a new question from a [connected agent](agents.md). Each chat should get a short notice with a review link. Open the link, sign in with a **reviewer** key and select **Send answer**. Open the link from the other chat to see the same recorded answer. Command approvals work the same way with **Approve once** or **Deny**.
+
+## If something goes wrong
+
+- **The link only works on my computer.** A link to `127.0.0.1` or `localhost` points to the reader's own computer. Use a shared HTTPS address that both the agent and reviewers can reach. [Host a shared workspace](hosting.md)
+- **I saved the route but see no message.** Submit a *new* request, open it in **Requests**, and check **Delivery**. A delivered status means the provider accepted the notice. For Teams, check the workflow's run history to see whether it posted to the intended chat.
+- **ReviewRelay rejects the URL.** Copy the full HTTPS webhook URL again. Use a Teams Workflows URL for Power Platform or Azure Logic Apps with **Anyone** authentication. Legacy Teams connectors, tenant sign-in triggers and sovereign-cloud endpoints are unsupported.
+- **Two notices arrived for one request.** An interrupted delivery can be retried. Both copies open the same request, even if it has already expired or been decided.
+
+To disconnect a chat, go to **Chat routes → Remove → Remove route**. This stops future requests going there. To invalidate the URL itself, also delete the webhook or disable the workflow in the chat platform.

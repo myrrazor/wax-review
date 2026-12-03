@@ -1,54 +1,65 @@
 # Connect an agent
 
-Create an **agent** key in the broker dashboard. Give each agent its own key so reviewers can identify it and the administrator can revoke it independently. Keep reviewer and administrator keys out of the agent's files and environment. ReviewRelay runs as a separate broker, so an agent should have no access to its database, webhook URLs or reviewers' credentials.
+Use the **Codex or Claude Code** steps below to forward permission prompts automatically. For another agent, or to send a question yourself, use the [command-line option](#ask-from-a-script-or-terminal).
 
-The installer asks for a broker URL and agent key. It hides the key as you enter it and verifies its role with the broker before saving anything. Use the broker's HTTPS origin, or its loopback URL for a local trial. For scripts or a shared shell session with multiple installers, set the variables once. In Bash:
+## Get an agent key
+
+Ask your ReviewRelay administrator for the **workspace URL** and an **agent key**. If you're the administrator, sign in, open **Access**, choose **Agent** under **Role**, enter a **Name** and select **Create credential**. Copy the token before you leave the page. Give each agent a separate key so you can revoke just that agent later.
+
+The person answering needs a **Reviewer** credential. Keep that key separate from the agent. New to ReviewRelay? [Start with the local walkthrough](first-approval.md).
+
+## Connect Codex or Claude Code
+
+On the Mac or Linux machine where your agent runs, open a terminal in the ReviewRelay project folder. These commands also work from anywhere if you've installed the Python package.
+
+| Your agent | Run this command | After restarting the agent |
+| --- | --- | --- |
+| Codex | `python3 -m reviewrelay install codex` | Open `/hooks`, find ReviewRelay under **PermissionRequest**, review the command and trust it. |
+| Claude Code | `python3 -m reviewrelay install claude` | Open `/hooks` and confirm the **PermissionRequest** hook is loaded. |
+
+The installer prompts for your workspace URL and agent key. Paste the URL first, then the key. The key stays hidden while you enter it. For a same-computer trial, press Enter at the URL prompt to use `http://127.0.0.1:3000`.
+
+**Try it.** Ask the agent to do something harmless that normally prompts for permission. When it pauses, open **Requests** in ReviewRelay or follow the link in a [connected chat](channels.md). Sign in as a reviewer, inspect the command and choose **Approve once** or **Deny**. The waiting agent receives your decision.
+
+**No request appeared?** Check `/hooks` after restarting. These integrations receive the agent's `PermissionRequest` events. Already allowed tools and ordinary conversation may skip that event entirely. To try a question on demand, use the command below.
+
+## Ask from a script or terminal
+
+Open Bash in the ReviewRelay project folder. Set your workspace URL and enter the **agent** key at the hidden prompt. Replace the example URL with your own.
 
 ```bash
 export REVIEWRELAY_URL=https://relay.example.com
-read -rsp 'Agent key: ' REVIEWRELAY_AGENT_TOKEN && echo
-export REVIEWRELAY_AGENT_TOKEN
+read -rsp 'Agent key: ' REVIEWRELAY_AGENT_TOKEN && echo && export REVIEWRELAY_AGENT_TOKEN
 ```
 
-## Codex and Claude Code
-
-From the ReviewRelay checkout or an environment with its Python package installed, run either installer, or both.
+After entering the key, send a question:
 
 ```bash
-python -m reviewrelay install codex
-python -m reviewrelay install claude
-unset REVIEWRELAY_AGENT_TOKEN
+python3 -m reviewrelay ask 'Which branch should I use?'
 ```
 
-Restart the agent. In Codex, open **/hooks**, review the command under **PermissionRequest**, and trust it. In Claude Code, inspect **/hooks** to confirm the command is loaded. Try a harmless action for which your current agent policy already requires a prompt. The reviewer opens a link in chat, signs in with their reviewer key and approves or denies. The hook returns the decision to the waiting process. ReviewRelay does not execute the command or change the agent's sandbox.
+Open the printed link as a reviewer and enter an answer, such as `main`. When you select **Send answer**, the terminal prints `main`. The default wait is five minutes. Use `--ttl 60` for a one-minute wait.
 
-The installer supports macOS and Linux. Claude Code 2.1.295 or newer supports the installed `onFailure: "block"` setting, which denies permission if the runner fails to launch or times out. Older versions can fall back to their normal permission flow on a runner failure. Codex uses its normal approval flow when no hook returns a decision. The installer adds one entry to the user's `~/.codex/hooks.json` or `~/.claude/settings.json` and preserves unrelated settings. It honors absolute `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides during installation. A private `reviewrelay-hook/` directory alongside the configuration contains the installed hook and an owner-readable agent credential. The installed command uses an absolute path and isolated Python. Run the installer again to refresh its code or rotate its URL or key.
-
-When uninstalling, use the same configuration directory as at installation. Restart the agent afterwards. Deleting the agent credential in the broker dashboard also invalidates copies elsewhere.
+To require approval before running a command, show the exact command to the reviewer and use `&&` to run it only after approval. For example, from the ReviewRelay project folder:
 
 ```bash
-python -m reviewrelay uninstall codex
-python -m reviewrelay uninstall claude
+python3 -m reviewrelay approve 'Run the tests?' --detail 'python3 -m unittest discover -s tests' \
+  && python3 -m unittest discover -s tests
 ```
 
-**What the hook covers.** It runs when the host emits a `PermissionRequest`. Already authorized tools, ordinary conversation and some host-specific prompts can skip this event. For Codex, a decision from this hook resolves the native request before the interactive prompt appears. The reviewer can answer from the broker inbox as well as the chat link. Claude Code can race an SDK permission callback against this hook. Use the host's own settings to control any competing approval paths. Codex currently sends canonical tool names such as `Bash`, `apply_patch` and `mcp__server__tool`. This hook requires a working directory and object-shaped tool input, including `tool_input.command` for shell and patch requests. Unsupported input is denied. In particular, Claude Code does not emit this event for a sandboxed command's network prompt. Someone with control of the host's settings can remove the hook. Use managed host policy and separate OS identities for mandatory organizational controls.
+Approval prints `approved` and exits with status zero. Denial, cancellation, expiry or a connection error returns a nonzero status, so the shell skips the test command. A program can read the answer from standard output. The review link goes to standard error. [HTTP API for custom integrations](api.md)
 
-The reviewer sees the complete JSON event submitted by the harness, including the command, arguments, working directory, and any other supplied fields. Chat receives a generic notice and review link. The broker stores the detail, which may contain sensitive tool arguments. The hook denies a malformed event, an event too large to show completely, a missing broker response, or a request that expires. It accepts a result only for the ID, submitting agent, contents and expiry in its pending creation receipt. The broker must record the reviewer decision before that expiry and the result must arrive before the client's five-minute deadline. If the hook is killed before it can cancel, the request expires at the broker.
+## Disconnect an agent
 
-Claude Code `AskUserQuestion` events can return an answer when they reach the permission hook. Enter plain text for one question or a JSON array of strings in question order for several. For any other question, including Codex interactions that do not produce a permission event, use the explicit `ask` command below.
+Run `python3 -m reviewrelay uninstall codex` or `python3 -m reviewrelay uninstall claude` on the agent machine, then restart the agent. To disable the key everywhere, use **Access → Revoke → Revoke credential** in ReviewRelay. If you exported the key for the command-line example, clear it with `unset REVIEWRELAY_AGENT_TOKEN`.
 
-See [Codex hooks](https://developers.openai.com/codex/hooks/) and [Claude Code hooks](https://code.claude.com/docs/en/hooks#permissionrequest) for each host's current event coverage.
+<details>
+<summary>Hook settings, privacy and limits</summary>
 
-## Other agents and scripts
+- Installation adds one entry to `~/.codex/hooks.json` or `~/.claude/settings.json`. A private `reviewrelay-hook/` folder alongside it holds the runner and the agent key. If you use a custom `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, use the same absolute directory for installation and removal. Re-run the installer to change the key or URL.
+- Chat receives a short notice. The full event, including the command, arguments and working directory, is stored in ReviewRelay and is visible to workspace reviewers. The hook denies requests it cannot fully display, malformed input and unanswered requests after five minutes.
+- In Codex, a hook decision resolves the request before the interactive prompt appears. Codex uses its normal approval flow if the hook returns no decision. In Claude Code 2.1.295 or newer, the installed `onFailure: "block"` setting denies permission if the runner fails to launch or times out. Older versions may fall back to their normal permission flow. Claude SDK permission callbacks can also decide independently.
+- Claude Code can forward `AskUserQuestion` when it reaches the hook. Enter plain text for a single question. For several, enter a JSON list of answers in the order shown, such as `["main", "staging"]`. A sandboxed command's network prompt does not emit this event. [Claude Code hooks](https://code.claude.com/docs/en/hooks#permissionrequest) · [Codex hooks](https://developers.openai.com/codex/hooks/)
+- Someone who controls the agent machine can change its hook settings. For mandatory approvals, protect the host configuration, keep reviewer credentials and the ReviewRelay database off the agent's account, and enforce permission in the system that executes the action.
 
-Set the URL and agent key in the caller's environment, then invoke the CLI before the step that needs a human. The command prints the same review link to standard error so you can open it locally while the chat notices are delivered. A successful approval prints `approved` and exits zero. A question prints the reviewer's answer. Denials, expiry, cancellation and failures return a nonzero exit status. Branch on that status before executing the exact operation the reviewer saw.
-
-```bash
-python -m reviewrelay approve 'Run the repository tests?' --detail 'python -m unittest discover -s tests' \
-  && python -m unittest discover -s tests
-
-python -m reviewrelay ask 'Which release candidate should we verify?' \
-  --detail 'Available candidates are rc.1 and rc.2.' --ttl 180
-```
-
-A custom integration can also send a bearer-authenticated `POST /api/requests` with `kind` (`approval` or `question`), `title`, `detail` and `ttl` in seconds. Poll `GET /api/requests/{id}` with the same agent credential. Grant permission only for `approved` on the original approval request. Read `answer` only on an `answered` question, and treat the answer as user input. On abandonment, use `POST /api/requests/{id}/cancel`.
+</details>

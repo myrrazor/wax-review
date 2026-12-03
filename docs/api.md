@@ -1,29 +1,55 @@
-# Agent HTTP API
+# Request a decision over HTTP
 
-Use TLS for all non-loopback connections. Send the agent key as an `Authorization: Bearer …` header. The key's identity determines ownership. All endpoints return JSON, except the browser page at `/r/{id}`.
+Use this API when you want a custom agent to pause for a person. If your agent can run shell commands, the [command-line guide](agents.md#ask-from-a-script-or-terminal) offers a shorter setup.
 
-1. POST `/api/requests` with `Content-Type: application/json` and a body like the one below. The response is **201** and includes the new ID, submitted contents, expiry, delivery records and status. Creating a request does not execute the action.
-2. GET `/api/requests/{id}` with the same agent key until the request reaches a final state. Use a deadline. For a command request, proceed only on `approved` for the exact immutable request you submitted. For a question, use `answer` only on `answered`. Treat `denied`, `expired`, `cancelled`, HTTP errors, and unknown outcomes as a stop.
-3. POST `/api/requests/{id}/cancel` when abandoning an open request. A resolved request returns **409**. Without an idempotency key, each POST creates a distinct request, even when the title and details are identical.
+You'll need the workspace URL and an **agent** key. Use HTTPS for a shared workspace. Send the key in the `Authorization: Bearer <agent-key>` header on every call, and use `Content-Type: application/json` when sending JSON.
+
+## 1. Send the request
+
+Send `POST /api/requests` with a title and the exact action you want reviewed.
 
 ```json
 {
   "kind": "approval",
-  "title": "Create release tag?",
-  "detail": "Repository: payments\nCommand: git tag v1.2.0\nCommit: 3b7e912",
+  "title": "Create release tag v1.2.0?",
+  "detail": "Repository: payments\nCommit: 3b7e912\nCommand: git tag v1.2.0 3b7e912",
   "ttl": 300
 }
 ```
 
-Use `kind: "question"` for text replies. Titles accept up to 180 characters, details up to 12,000, and answers up to 8,192. TTL is an integer from 10 to 3,600 seconds, defaulting to 300. The service uses Unix timestamps in seconds. The review URL is the configured public origin followed by `/r/{id}`. Each new request snapshots all current routes.
+A **201 Created** response includes the request's `id`, the submitted fields, `status: "pending"`, and its expiry. Save the ID. Each chat connected at the time of submission gets a link to `/r/{id}`.
 
-A reviewer signs in to open the full request in the browser. A trusted custom reviewer UI may instead POST `/api/requests/{id}/decision` with a reviewer bearer key and `{"decision":"approved"}`, `{"decision":"denied"}` or, for a question, `{"decision":"answered","answer":"us-west-2"}`. Do not give this credential to the requesting agent.
+For a written answer, use `"kind": "question"` and put your question in the title. The optional `ttl` is the time to wait in seconds. It defaults to 300 and accepts values from 10 to 3,600. Titles can contain up to 180 characters and details up to 12,000.
 
+## 2. Wait for the result
 
-## Retries and late decisions
+Poll `GET /api/requests/{id}` with the same agent key. Set a deadline on your client. Use the result only if the ID and action match the request you submitted.
 
-Clients that retry submissions should generate a unique `Idempotency-Key` header for each logical operation and reuse it on retries. Use 1–128 ASCII letters, digits, periods, underscores, colons or hyphens, for example a random UUID. The broker records the key and request in the same transaction, scoped to the agent identity.
+| Status | What the agent should do |
+| --- | --- |
+| `pending` | Wait briefly and check again. |
+| `approved` | The reviewer approved this action. The caller may execute it once. |
+| `answered` | Read the reviewer's reply from `answer`. |
+| `denied`, `expired`, or `cancelled` | Stop. This request is closed. |
 
-The first successful submission returns **201**. Submitting the same key again returns **409** with `request_id` identifying the original request. It creates no new approval or notifications, even if the payload changed, the request expired, or the broker restarted. A duplicate response never grants permission to run anything. An integrator reconciling a lost reply must verify the original request's exact contents and independently ensure its downstream action has not already executed. Use a new key for a new operation.
+If your client abandons a pending request, send `POST /api/requests/{id}/cancel`. A decision or cancellation submitted after the request has closed receives **409 Conflict**. Fetch the same ID to see the recorded outcome. Treat network failures, unknown statuses, and mismatched responses as reasons to stop.
 
-Every chat copy of a request points to the same ID. The first authorized decision before the deadline or a successful agent cancellation closes that ID. A later decision receives **409**. GET the same request to display the recorded result. A click waiting for a database write lock is checked against the deadline after acquiring the lock. If a chat provider finishes delivering a notice after closure, its link opens the closed record.
+## Retry a submission safely
+
+For clients that retry, generate an `Idempotency-Key` for each new operation. A random UUID works. Send it as a header on the first submission and reuse it only when retrying that same operation.
+
+If the first call succeeded but its response was lost, a retry returns **409** with the original `request_id`. It creates no second request or notification. Check the original request and whether your system has already performed the action before continuing. A conflict response cannot authorize execution.
+
+Keys are scoped to the agent, survive server restarts, and accept 1–128 ASCII letters, digits, periods, underscores, colons or hyphens. Without this header, each submission creates a separate request, even if it has the same title.
+
+## Build your own reviewer screen
+
+ReviewRelay includes a [browser review page](reviewing.md). A custom screen can submit `POST /api/requests/{id}/decision` using a **reviewer** key with one of these bodies:
+
+| Reviewer chooses | JSON body |
+| --- | --- |
+| Approve the action | `{"decision":"approved"}` |
+| Deny the request | `{"decision":"denied"}` |
+| Answer a question | `{"decision":"answered","answer":"staging"}` |
+
+Answers accept up to 8,192 characters. Keep reviewer keys private and separate from agents. The first valid decision before expiry closes the request. Later clicks open the recorded outcome in the browser. [How concurrent decisions work](concurrency-review.md)
