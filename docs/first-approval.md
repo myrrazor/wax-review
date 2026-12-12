@@ -6,9 +6,12 @@ You’ll need Python 3.10 or newer, Bash (available on macOS, Linux, and in WSL)
 
 ## 1. Start wax-review
 
-If you already started it from the README, skip to step 2. Otherwise, run:
+If you already started it from the README, skip to step 2. Otherwise, create and activate a virtual environment in the checkout.
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install .
 python3 -m wax_review init
 python3 -m wax_review serve
 ```
@@ -42,7 +45,7 @@ read -rsp 'Paste the AGENT token and press Enter: ' WAX_REVIEW_AGENT_TOKEN && ec
 Paste the **agent** token at the prompt and press Enter. The terminal hides the characters as you paste. Then run:
 
 ```sh
-python3 -m wax_review approve "Run the unit tests?" --detail "python3 -m unittest discover -s tests"
+python3 -m wax_review approve "Run the unit tests?" --tool-command "python3 -m unittest discover -s tests"
 ```
 
 The terminal prints a `Review:` link and waits. Keep it open.

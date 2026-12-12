@@ -1,4 +1,7 @@
 **
+!pyproject.toml
+!README.md
+!LICENSE
 !wax_review/
 !wax_review/**
 wax_review/**/__pycache__/

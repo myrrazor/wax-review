@@ -4,7 +4,7 @@ Host one wax-review workspace at an HTTPS address your teammates can open from c
 
 ## 1. Start the server
 
-You’ll need a server with Docker and Docker Compose, a copy of this repository, and a domain name you control. Point the domain at the server and allow incoming traffic on ports **80** and **443**. Run agents on a separate machine or under an account that cannot read the server’s database.
+You’ll need a server with Docker BuildKit and Docker Compose v2, a copy of this repository, and a domain name you control. Point the domain at the server and allow incoming traffic on ports **80** and **443**. Run agents on a separate machine or under an account that cannot read the server’s database or receipt signing key.
 
 1. In the folder containing `compose.yaml`, add this line to a file named `.env`. Replace the example domain with yours.
 
@@ -22,10 +22,12 @@ You’ll need a server with Docker and Docker Compose, a copy of this repository
 3. Save the administrator key printed in the terminal in your password manager. Start the service.
 
    ```sh
-   docker compose up -d
+   docker compose up -d --wait
    ```
 
-4. Open `https://relay.example.com` using your own domain. Caddy sets up HTTPS automatically. At **Workspace token**, paste the administrator key and choose **Open workspace**.
+4. Open `https://relay.example.com` using your own domain. Caddy starts after the relay passes its health check and sets up HTTPS automatically. At **Workspace token**, paste the administrator key and choose **Open workspace**.
+
+Always initialize a fresh volume before starting the service. This keeps the first administrator credential out of service logs. The image expects a private writable `/data` volume and `WAX_REVIEW_PUBLIC_URL` set to the external HTTPS origin when listening on all interfaces. Compose handles both. If your organization uses a private certificate authority for package downloads, pass a combined PEM trust bundle as a BuildKit secret named `pip_ca` during the image build.
 
 ## 2. Connect one chat, one agent and one reviewer
 
@@ -43,7 +45,10 @@ Try a harmless question. The reviewer should see a link in chat, open the questi
 | Stop and start | Run `docker compose stop` and `docker compose up -d`. Requests and decisions survive. Anyone signed in must sign in again after the server restarts. |
 | Recover administrator access | On the server, run `docker compose run --rm --no-deps relay admin-key` to issue a new key for the existing workspace. Every previous administrator key stops working immediately. |
 | Remove a credential | In **Access**, choose **Revoke** beside an agent, reviewer, or another administrator. Revoke is hidden for the key you are signed in with. The workspace keeps at least one active administrator. Revoking an agent also cancels its pending requests. |
-| Back up data | Stop the service for a consistent backup of the Compose `requests` volume. The database retains request history, answers and secret webhook URLs. Protect the host, encrypt the volume and restrict access to backups. `docker compose down -v` deletes the volumes. |
+| Back up data | Stop the service and back up the entire `requests` volume, including `relay.sqlite3` and `relay.sqlite3.receipt-key`. The database retains request history, answers and secret webhook URLs. Protect the host, encrypt the volume and restrict access to backups. `docker compose down -v` deletes the volumes. |
+| Export evidence | Open **Requests → Approval receipts**, download JSON or CSV and [verify the signed export](receipts.md). Keep a verified head and the public key outside the broker. |
+
+Before upgrading from a version without receipts, stop the service and back up the volume. Follow the [migration and recovery instructions](receipts.md#upgrade-and-recovery). Never run old and new broker versions against the same database.
 
 The server keeps request details, answers and webhook URLs in its database. Its operating-system account can read them and change the history. Keep keys and other secrets out of request text. Browser sessions last up to eight hours.
 

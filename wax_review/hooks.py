@@ -27,13 +27,14 @@ def _private_file(path):
 
 def _process(harness, event, relay):
     if (not isinstance(event, dict) or event.get("hook_event_name") != "PermissionRequest"
-            or not isinstance(event.get("cwd"), str) or not event["cwd"]
-            or not isinstance(event.get("tool_name"), str) or not event["tool_name"]
+            or not isinstance(event.get("cwd"), str) or not event["cwd"].strip()
+            or not isinstance(event.get("tool_name"), str) or not event["tool_name"].strip()
             or "tool_input" not in event or not isinstance(event["tool_input"], dict)):
         raise ValueError("Incomplete permission event.")
     tool = event["tool_name"]
     command_tool = tool in ("Bash", "PowerShell") or (harness == "codex" and tool == "apply_patch")
-    if command_tool and not isinstance(event["tool_input"].get("command"), str):
+    command = event["tool_input"].get("command") if command_tool else tool
+    if not isinstance(command, str) or not command.strip() or "\x00" in command:
         raise ValueError("The host did not supply the command being approved.")
     # Escaping control and bidi characters makes potentially misleading command text visible.
     detail = json.dumps(event, indent=2, ensure_ascii=True, allow_nan=False)
@@ -44,7 +45,7 @@ def _process(harness, event, relay):
         if not isinstance(questions, list) or not 1 <= len(questions) <= 4:
             raise ValueError("Malformed question list.")
         texts = [q["question"] for q in questions]
-        if (not all(isinstance(q, str) and q for q in texts) or len(set(texts)) != len(texts)):
+        if (not all(isinstance(q, str) and q.strip() for q in texts) or len(set(texts)) != len(texts)):
             raise ValueError("Ambiguous question list.")
         if len(texts) > 1:
             detail = ("Answer with a JSON array of strings, one answer per question in order.\n\n" + detail)
@@ -55,7 +56,8 @@ def _process(harness, event, relay):
             raise ValueError("The reply did not answer every question.")
         decision["updatedInput"] = {**event["tool_input"], "answers": dict(zip(texts, answers))}
     else:
-        if relay.wait("approval", f"{label} requests permission for {tool}", detail) != "approved":
+        if relay.wait("approval", f"{label} requests permission for {tool}", detail,
+                      tool_command=command) != "approved":
             raise ValueError("No approval.")
         if harness == "claude" and tool == "ExitPlanMode":
             decision["updatedInput"] = event["tool_input"]

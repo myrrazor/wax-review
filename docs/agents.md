@@ -43,11 +43,13 @@ Open the printed link as a reviewer and enter an answer, such as `main`. When yo
 To require approval before running a command, show the exact command to the reviewer and use `&&` to run it only after approval. For example, from the wax-review project folder:
 
 ```bash
-python3 -m wax_review approve 'Run the tests?' --detail 'python3 -m unittest discover -s tests' \
+python3 -m wax_review approve 'Run the tests?' --tool-command 'python3 -m unittest discover -s tests' \
   && python3 -m unittest discover -s tests
 ```
 
 Approval prints `approved` and exits with status zero. Denial, cancellation, expiry or a connection error returns a nonzero status, so the shell skips the test command. A program can read the answer from standard output. The review link goes to standard error. [HTTP API for custom integrations](api.md)
+
+Use `--tool-command` for the command that will appear in the [signed receipt](receipts.md). Use `--detail` for the exact diff or plan to hash. Keep credentials out of both. Upgrade the broker before reinstalling hooks. New clients require the broker to echo a unique submission nonce.
 
 ## Disconnect an agent
 
@@ -59,7 +61,7 @@ Run `python3 -m wax_review uninstall codex` or `python3 -m wax_review uninstall 
 - Installation adds one entry to `~/.codex/hooks.json` or `~/.claude/settings.json`. A private `wax-review-hook/` folder alongside it holds the runner and the agent key. If you use a custom `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, use the same absolute directory for installation and removal. Re-run the installer to change the key or URL.
 - Chat receives a short notice. The full event, including the command, arguments and working directory, is stored in wax-review and is visible to workspace reviewers. The hook denies requests it cannot fully display, malformed input and unanswered requests after five minutes.
 - In Codex, a hook decision resolves the request before the interactive prompt appears. Codex uses its normal approval flow if the hook returns no decision. In Claude Code 2.1.295 or newer, the installed `onFailure: "block"` setting denies permission if the runner fails to launch or times out. Older versions may fall back to their normal permission flow. Claude SDK permission callbacks can also decide independently.
-- Claude Code can forward `AskUserQuestion` when it reaches the hook. Enter plain text for a single question. For several, enter a JSON list of answers in the order shown, such as `["main", "staging"]`. A sandboxed command's network prompt does not emit this event. [Claude Code hooks](https://code.claude.com/docs/en/hooks#permissionrequest) · [Codex hooks](https://developers.openai.com/codex/hooks/)
+- Claude Code can forward `AskUserQuestion` when it reaches the hook. The browser recognizes standard events and gives each question its own answer field. Suggestions fill the field. Choose **Send answer** when ready. For a custom reviewer API or a raw event with several questions, send a JSON list of strings in order, such as `["main", "staging"]`, as the answer text. A sandboxed command's network prompt does not emit this event. [Claude Code hooks](https://code.claude.com/docs/en/hooks#permissionrequest) · [Codex hooks](https://developers.openai.com/codex/hooks/)
 - Someone who controls the agent machine can change its hook settings. For mandatory approvals, protect the host configuration, keep reviewer credentials and the wax-review database off the agent's account, and enforce permission in the system that executes the action.
 
 </details>

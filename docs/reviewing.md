@@ -3,8 +3,11 @@
 You need the **reviewer token** your workspace administrator gave you privately and a browser. You can review from your phone or computer.
 
 1. Open the review link from your team’s chat. If asked to sign in, paste your reviewer token into **Workspace token** and choose **Open workspace**.
-2. Check the agent’s name, the proposed action, and the details. For an approval, choose **Approve once** to allow that request or **Deny** to decline it. For a question, type your reply in **Your answer** and choose **Send answer**.
-3. The page shows the recorded outcome. The waiting agent receives it automatically.
+2. Match the reference in chat to the one above the request. Check the agent, command, working directory and any additional parameters. Expand **Original hook event** to inspect the source when available. Scroll through long requests before deciding.
+3. Choose **Approve once** to allow that request or **Deny** to decline it. For a question, type your reply or choose a suggestion. Check each answer before you choose **Send answer**.
+4. The page shows the recorded outcome. The waiting agent receives it automatically.
+
+The inbox puts the nearest deadlines first. The countdown uses the broker’s clock and turns red in the last minute. Search by title, agent or the reference from chat. While a request is pending, background updates keep any draft in the open tab. Navigating away or reloading discards the draft. If the page says **Reconnecting**, check your connection and wait for the current status.
 
 If Slack and Teams both have the link, answer in either place. The first valid decision closes the request everywhere. If a teammate gets there first, their decision appears on your page. If the request says **Expired** or **Cancelled**, ask the agent to send a new one if the work is still needed.
 
