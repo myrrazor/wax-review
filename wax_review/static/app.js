@@ -6,6 +6,7 @@ let me;
 let navigation = 0;
 let noticeTimer;
 let filter = "all";
+let queryText = "";
 let issuedCredential = null;
 let stopWatching;
 const sessionChanges =
@@ -24,7 +25,7 @@ const providers = {
     name: "Microsoft Teams",
     icon: "T",
     help: "In the destination chat or channel, open Workflows and choose the template for posting to a chat or channel when a webhook request is received. Select Anyone for the trigger authentication, save, and copy the workflow URL. Keep that URL private.",
-    docs: "https://support.microsoft.com/en-us/office/send-messages-in-teams-using-incoming-webhooks-323660ec-12ca-40b1-a1d3-a3df47e808c4",
+    docs: "https://support.microsoft.com/en-us/office/create-incoming-webhooks-with-workflows-for-microsoft-teams-8ae491c7-0394-4861-ba59-055e33f75498",
   },
   discord: {
     name: "Discord",
@@ -121,7 +122,9 @@ function onSubmit(form, submit, error, fn) {
     }
   });
 }
-async function api(path, method = "GET", body, loginKey) {
+const cursors = new WeakMap();
+let serverOffset = Date.now() - performance.now();
+async function api(path, method = "GET", body, loginKey, watch = {}) {
   const session = me;
   let response;
   try {
@@ -130,8 +133,11 @@ async function api(path, method = "GET", body, loginKey) {
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
+      signal: watch.signal,
       headers: {
+        ...(watch.cursor ? { "X-Wax-Cursor": watch.cursor } : {}),
         ...(loginKey ? { Authorization: "Bearer " + loginKey } : {}),
+        ...(session && !loginKey ? { "X-Wax-Identity": session.id } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -141,16 +147,21 @@ async function api(path, method = "GET", body, loginKey) {
       "wax-review could not be reached. Check the connection and try again.",
     );
   }
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401 && me && me === session && !loginKey)
       clearSession("Your session ended. Enter your token to sign in again.");
     const problem = new Error(
-      data.error || "Request failed (" + response.status + ").",
+      data?.error || "Request failed (" + response.status + ").",
     );
     problem.status = response.status;
     throw problem;
   }
+  if (!data || typeof data !== "object")
+    throw new Error("The broker returned an incomplete response.");
+  const serverTime = Number(response.headers.get("X-Wax-Time"));
+  if (serverTime > 0) serverOffset = serverTime - performance.now();
+  cursors.set(data, response.headers.get("X-Wax-Cursor"));
   return data;
 }
 function clearSession(message) {
@@ -173,13 +184,19 @@ async function signOut() {
 function go(path) {
   if (location.pathname + location.hash !== path)
     history.pushState(null, "", path);
+  window.scrollTo(0, 0);
   render();
 }
 function brand() {
-  return node("div", "brand", node("span", "mark"), "wax-review");
+  return node("div", "brand", seal(), "wax-review");
 }
 function cap(word) {
   return word ? word[0].toUpperCase() + word.slice(1) : "Unknown";
+}
+function reviewText(text) {
+  // Make invisible direction changes and control characters visible in agent input.
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 function date(value) {
   if (value == null) return "—";
@@ -226,6 +243,8 @@ function empty(title, body, extra) {
   );
 }
 function login(message) {
+  filter = "all";
+  queryText = "";
   document.title = "Sign in · wax-review";
   const control = input("password");
   control.autocomplete = "current-password";
@@ -240,7 +259,7 @@ function login(message) {
     field(
       "Workspace token",
       control,
-      "Use an administrator or reviewer token. Your browser stays signed in for up to eight hours.",
+      "Use a reviewer or administrator token. You’ll stay signed in for up to eight hours.",
     ),
     error,
     submit,
@@ -269,13 +288,14 @@ function login(message) {
         node(
           "div",
           "login-copy",
-          node("h1", "", "Review agent requests."),
+          node("h1", "", "One decision.", node("br"), node("span", "", "Every chat.")),
           node(
             "p",
             "lead",
-            "Send a request to team chat. Review the details here, then return a decision to the waiting agent.",
+            "Check the exact action, approve it once or send an answer back to your agent.",
           ),
         ),
+        seal(true),
       ),
       node(
         "section",
@@ -283,14 +303,14 @@ function login(message) {
         node(
           "div",
           "",
-          node("p", "eyebrow", "Workspace access"),
+          node("p", "eyebrow", deep ? "Request " + reference(location.pathname.split("/")[2]) : "Workspace access"),
           node("h2", "", deep ? "Open this request" : "Sign in"),
           node(
             "p",
             "lead",
             deep
-              ? "Use your reviewer token to open the request from chat."
-              : "Enter your token to access this workspace.",
+              ? "Sign in to see the private details behind the link."
+              : "Enter your token to review requests or manage your workspace.",
           ),
           form,
         ),
@@ -300,7 +320,7 @@ function login(message) {
   control.focus();
 }
 function layout(page) {
-  const tabs = node("nav", "workspace");
+  const tabs = node("nav", "tabs");
   tabs.setAttribute("aria-label", "Workspace");
   const sections = [
     ["requests", "Requests"],
@@ -313,27 +333,35 @@ function layout(page) {
   ];
   for (const [key, label] of sections) {
     const a = localLink(label, key === "requests" ? "/" : "/#" + key, "tab");
+    a.prepend(icon(key));
     if (page === key) a.setAttribute("aria-current", "page");
     tabs.append(a);
   }
   const main = node("main", "workspace");
+  const home = localLink("", "/", "home");
+  home.append(brand());
+  home.setAttribute("aria-label", "wax-review home");
+  const logout = btn("Sign out", "quiet logout", signOut);
+  logout.prepend(icon("exit"));
+  logout.title = "Sign out";
+  logout.setAttribute("aria-label", "Sign out");
   app.replaceChildren(
     node(
       "header",
       "appbar",
       node(
         "div",
-        "bar-inner",
-        brand(),
+        "bar-inner " + me.role,
+        home, tabs,
         node(
           "div",
           "identity",
-          node("span", "", me.name + " · " + cap(me.role)),
-          btn("Sign out", "quiet", signOut),
+          node("span", "avatar", reviewText(me.name).slice(0, 1).toUpperCase()),
+          node("div", "user-label", node("strong", "", reviewText(me.name)), node("small", "", cap(me.role))),
+          logout,
         ),
       ),
     ),
-    node("div", "tabs", tabs),
     main,
   );
   return main;
@@ -385,284 +413,20 @@ async function render() {
   }
 }
 
-// Each view owns one poll. A delayed result from an old page must never
-// replace the page currently being reviewed, including after back navigation.
-function watchView(main, path, delay, onUpdate, status) {
-  let stopped = false;
-  let checking = false;
-  let timer;
-  const refresh = async () => {
-    clearTimeout(timer);
-    if (document.hidden || checking || stopped || !main.isConnected) return;
-    checking = true;
-    try {
-      const result = await api(path);
-      if (!stopped && main.isConnected) {
-        status.textContent = "";
-        onUpdate(result);
-      }
-    } catch (problem) {
-      if (!stopped && main.isConnected)
-        status.textContent = "Could not refresh the status. " + problem.message;
-    } finally {
-      checking = false;
-      if (!stopped && main.isConnected && !document.hidden)
-        timer = setTimeout(refresh, delay);
-    }
-  };
-  timer = setTimeout(refresh, delay);
-  document.addEventListener("visibilitychange", refresh);
-  stopWatching = () => {
-    stopped = true;
-    stopWatching = undefined;
-    clearTimeout(timer);
-    document.removeEventListener("visibilitychange", refresh);
-  };
-}
-
-function requests(main, data) {
-  const admin = me.role === "admin";
-  const select = node(
-    "select",
-    "filter",
-    option("all", "All statuses"),
-    ...[
-      "pending",
-      "approved",
-      "denied",
-      "answered",
-      "expired",
-      "cancelled",
-    ].map((s) => option(s, cap(s))),
-  );
-  select.value = filter;
-  select.setAttribute("aria-label", "Filter requests by status");
-  const rows = node("div");
-  const populate = () => {
-    filter = select.value;
-    const visible = data.filter((r) => filter === "all" || r.status === filter);
-    rows.replaceChildren();
-    if (!visible.length) {
-      rows.append(
-        data.length
-          ? empty(
-              "No matching requests",
-              "Choose another status to see more requests.",
-            )
-          : empty(
-              "No requests yet",
-              admin
-                ? "Add a chat route and give your agent a credential. Its first request will appear here."
-                : "New questions and approval requests will appear here when an agent asks for review.",
-              admin && localLink("Set up a chat route", "/#routes", "button"),
-            ),
-      );
-      return;
-    }
-    for (const r of visible)
-      rows.append(
-        node(
-          "article",
-          "row",
-          node(
-            "div",
-            "",
-            localLink(r.title, "/r/" + encodeURIComponent(r.id), "row-title"),
-            node(
-              "p",
-              "meta",
-              [
-                r.agent_name,
-                cap(r.kind),
-                date(r.created_at),
-                "#" + r.id.slice(0, 8),
-              ].join(" · "),
-            ),
-          ),
-          badge(r.status),
-        ),
-      );
-  };
-  select.addEventListener("change", populate);
-  populate();
-  const pendingLabel = () => data.filter((r) => r.status === "pending").length + " pending";
-  const count = node("h2", "", pendingLabel());
-  const connection = errorBox();
-  main.append(
-    heading(
-      "Requests",
-      admin
-        ? "Follow questions and approval requests across the workspace."
-        : "Review questions and proposed actions from agents in this workspace.",
-      btn("Refresh", "", render),
-    ),
-    node(
-      "section",
-      "panel",
-      node("div", "panel-head", count, select),
-      connection,
-      rows,
-    ),
-  );
-  watchView(main, "requests", 8000, (updated) => {
-    if (JSON.stringify(updated) === JSON.stringify(data)) return;
-    data = updated;
-    count.textContent = pendingLabel();
-    populate();
-  }, connection);
-}
-function requestDetails(main, r) {
-  document.title = r.title + " · wax-review";
-  main.append(
-    localLink("← All requests", "/", "back"),
-    node(
-      "div",
-      "heading",
-      node(
-        "div",
-        "",
-        node("p", "eyebrow", cap(r.kind) + " request"),
-        node("h1", "detail-title", r.title),
-        node(
-          "p",
-          "meta stat-line",
-          "Requested by " + r.agent_name + " · " + date(r.created_at),
-        ),
-      ),
-      badge(r.status),
-    ),
-  );
-  const detail = node(
-    "section",
-    "panel",
-    node("h2", "", "Request details"),
-    node("p", "muted gap-top", "Submitted by the agent"),
-    node("pre", "detail-text", r.detail || "No additional details provided."),
-  );
-  const review = node("div", "gap-top");
-  if (r.status === "pending" && me.role === "reviewer") decisionForm(review, r);
-  else if (r.status === "pending")
-    review.append(
-      node(
-        "p",
-        "tip",
-        "Waiting for a reviewer. Sign in with a reviewer credential to submit a decision.",
-      ),
-    );
-  else {
-    review.append(
-      node(
-        "h3",
-        "",
-        cap(r.status) + (r.reviewer_name ? " by " + r.reviewer_name : ""),
-      ),
-    );
-    if (r.answer) review.append(node("pre", "detail-text", r.answer));
+function receiptDownloads() {
+  const links = node("div", "actions");
+  for (const format of ["json", "csv"]) {
+    const link = node("a", "button", "Download " + format.toUpperCase());
+    link.href = "/api/receipts?format=" + format;
+    link.download = "receipts." + format;
+    links.append(link);
   }
-  detail.append(review);
-  const aside = node(
-    "aside",
-    "panel aside",
-    node("h3", "", "Expires"),
-    node("p", "meta", date(r.expires_at)),
-    node("h3", "", "Request ID"),
-    node("p", "meta detail-title", r.id),
-    node("h3", "", "Delivery"),
+  return node(
+    "section", "panel", node("h2", "", "Approval receipts"),
+    node("p", "muted", "Export all approved and denied actions, including commands, across the workspace. Filters do not apply."),
+    links,
+    node("p", "hint", "Verify the download with wax-review verify-receipts and the workspace public key."),
   );
-  const deliveries = node("div");
-  function showDeliveries(list) {
-    deliveries.replaceChildren();
-    if (!list?.length) {
-      deliveries.append(node("p", "meta", "No delivery records."));
-      return;
-    }
-    for (const d of list)
-      deliveries.append(
-        node("div", "row", node("span", "meta", d.route_name), badge(d.status)),
-      );
-  }
-  showDeliveries(r.deliveries);
-  const connection = errorBox();
-  aside.append(deliveries, connection, btn("Refresh status", "", render));
-  main.append(node("div", "detail-grid", detail, aside));
-  if (r.status === "pending") {
-    watchView(main, "requests/" + encodeURIComponent(r.id), 2500, (updated) => {
-      if (updated.id !== r.id) throw new Error("Request ID mismatch.");
-      if (updated.status === "pending") {
-        // Keep the decision form and any unsent answer in place.
-        showDeliveries(updated.deliveries);
-        return;
-      }
-      stopWatching?.();
-      main.replaceChildren();
-      requestDetails(main, updated);
-    }, connection);
-  }
-}
-function decisionForm(box, r) {
-  const form = node("form", "form");
-  const error = errorBox();
-  const answer = node("textarea");
-  answer.maxLength = 8192;
-  const question = r.kind === "question";
-  if (question) {
-    answer.required = true;
-    form.append(
-      field("Your answer", answer, "This text returns to the waiting agent."),
-    );
-  }
-  const actions = node("div", "actions");
-  const buttons = (
-    question
-      ? [
-          ["Send answer", "answered", "primary"],
-          ["Deny", "denied", "danger"],
-        ]
-      : [
-          ["Approve once", "approved", "primary"],
-          ["Deny", "denied", "danger"],
-        ]
-  ).map(([label, value, css]) => {
-    const button = btn(label, css, null, "submit");
-    button.value = value;
-    button.formNoValidate = value === "denied";
-    return button;
-  });
-  actions.append(...buttons);
-  form.append(error, actions);
-  let busy = false;
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const decision = e.submitter?.value;
-    if (busy || !decision || !form.isConnected) return;
-    if (decision === "answered" && !answer.value.trim()) {
-      error.textContent = "Enter an answer before sending.";
-      return;
-    }
-    busy = true;
-    buttons.forEach((b) => (b.disabled = true));
-    try {
-      await api("requests/" + encodeURIComponent(r.id) + "/decision", "POST", {
-        decision,
-        answer: decision === "answered" ? answer.value.trim() : "",
-      });
-      if (!form.isConnected) return;
-      tell("Decision recorded.");
-      render();
-    } catch (problem) {
-      if (!form.isConnected) return;
-      if (problem.status === 409) {
-        tell("This request has closed. Showing its recorded outcome.");
-        render();
-        return;
-      }
-      error.textContent = problem.message;
-    } finally {
-      busy = false;
-      buttons.forEach((b) => (b.disabled = false));
-    }
-  });
-  box.append(form);
 }
 function removeControl(label, confirmLabel, endpoint) {
   const group = node("div", "actions");
@@ -764,7 +528,7 @@ function routePage(main, routes) {
       b.setAttribute("aria-expanded", String(b === button));
     }
     const p = providers[id];
-    const docs = node("a", "", "Provider instructions ↗");
+    const docs = node("a", "", "Provider instructions");
     docs.href = p.docs;
     docs.target = "_blank";
     docs.rel = "noopener noreferrer";
@@ -805,11 +569,20 @@ function routePage(main, routes) {
       tell("Chat route connected.");
       render();
     });
+    const preview = node("aside","preview",
+      node("h3","eyebrow","Example notice"),
+      node("div","preview-message",
+        node("strong","","Release bot needs approval"),
+        node("p","meta","#8C42E7B1  ·  Due " + (id === "discord" ? "in 5 minutes" :
+          id === "slack" ? "3:05:00 PM" : "15:05:00 UTC")),
+        node("span","",id === "teams" ? "Review action" : "Review action →")),
+      node("p","hint","The agent’s chat label, request type, reference and deadline are public in this chat. The link opens the private request."),
+      id === "discord" && node("p","hint","After review, wax-review tries to mark the original post as closed."));
     editor.className = "editor";
     editor.replaceChildren(
       node("h3", "", p.name + " setup"),
       node("p", "muted setup-note", p.help, " ", docs),
-      form,
+      node("div", "setup-grid", form, preview),
     );
     name.focus();
   }
@@ -944,6 +717,8 @@ function accessPage(main, identities) {
             "meta",
             cap(person.role) + (signedIn ? " · signed in" : ""),
           ),
+          person.role === "agent" && node("p", "meta", "Shown in chat as " + publicLabel(person.chat_label, person.id)),
+          node("p", "meta detail-title", person.id),
         ),
         control,
       ),
@@ -958,6 +733,18 @@ function accessPage(main, identities) {
   const name = input("text");
   name.maxLength = 80;
   name.placeholder = "e.g. Release reviewer";
+  const label = input("text", false);
+  label.placeholder = "e.g. Release bot";
+  label.maxLength = 32;
+  label.pattern = "[A-Za-z0-9][A-Za-z0-9 \\-]*";
+  const publicField = field("Chat label (optional)", label,
+    "Shown in all connected chats. Use letters A–Z, numbers, spaces or hyphens. Leave blank for an agent code.");
+  const updateRole = () => {
+    label.disabled = publicField.hidden = role.value !== "agent";
+    name.placeholder = label.disabled ? "e.g. Alex Morgan" : "e.g. Production release agent";
+  };
+  role.addEventListener("change", updateRole);
+  updateRole();
   const error = errorBox();
   const issue = btn("Create credential", "primary", null, "submit");
   const form = node(
@@ -969,6 +756,7 @@ function accessPage(main, identities) {
       "Agents submit requests. Reviewers can see and decide all requests in this workspace.",
     ),
     field("Name", name),
+    publicField,
     error,
     node("div", "actions", issue),
   );
@@ -977,6 +765,7 @@ function accessPage(main, identities) {
     const result = await api("identities", "POST", {
       role: selectedRole,
       name: name.value.trim(),
+      ...(selectedRole === "agent" && label.value.trim() ? { chat_label: label.value.trim() } : {}),
     });
     if (!form.isConnected) return;
     issuedCredential = { token: result.token, role: selectedRole };

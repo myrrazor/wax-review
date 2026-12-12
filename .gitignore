@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *.sqlite*
+*.receipt-key
 *.egg-info/
 dist/
 build/

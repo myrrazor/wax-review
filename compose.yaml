@@ -7,8 +7,24 @@ services:
     volumes:
       - requests:/data
     read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, os, urllib.parse
+          host = urllib.parse.urlsplit(os.environ["WAX_REVIEW_PUBLIC_URL"]).netloc
+          conn = http.client.HTTPConnection("127.0.0.1", 3000, timeout=2)
+          conn.request("GET", "/", headers={"Host": host})
+          raise SystemExit(conn.getresponse().status != 200)
+      interval: 15s
+      start_period: 10s
+      timeout: 4s
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -22,7 +38,9 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data
-    depends_on: [relay]
+    depends_on:
+      relay:
+        condition: service_healthy
 volumes:
   requests:
   certificates:

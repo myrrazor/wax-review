@@ -8,7 +8,10 @@ import re
 import secrets
 import sqlite3
 import stat
+import threading
 import time
+
+from . import receipts
 
 
 class Conflict(ValueError):
@@ -37,6 +40,14 @@ CREATE TABLE IF NOT EXISTS routes (
     provider TEXT NOT NULL,
     url TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_labels (
+    agent_id TEXT PRIMARY KEY REFERENCES identities(id),
+    label TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS route_cooldowns (
+    route_id TEXT PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,
+    retry_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL REFERENCES identities(id),
@@ -52,6 +63,9 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE INDEX IF NOT EXISTS requests_agent_status ON requests(agent_id, status);
 CREATE INDEX IF NOT EXISTS requests_status_expiry ON requests(status, expires_at);
+CREATE INDEX IF NOT EXISTS requests_inbox ON requests(
+    (status = 'pending'), CASE WHEN status = 'pending' THEN -expires_at ELSE decided_at END, created_at
+);
 CREATE TABLE IF NOT EXISTS submission_keys (
     agent_id TEXT NOT NULL REFERENCES identities(id),
     digest BLOB NOT NULL,
@@ -69,6 +83,12 @@ CREATE TABLE IF NOT EXISTS deliveries (
 );
 CREATE INDEX IF NOT EXISTS deliveries_request ON deliveries(request_id);
 CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(status, available_at);
+CREATE TABLE IF NOT EXISTS discord_updates (
+    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(id),
+    message_id TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    available_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TRIGGER IF NOT EXISTS finish_pending_deliveries
 AFTER UPDATE OF status ON requests
 WHEN OLD.status = 'pending' AND NEW.status <> 'pending'
@@ -78,12 +98,13 @@ BEGIN
 END;
 """
 
-_SUMMARY_FIELDS = """r.id, r.agent_id, agent.name AS agent_name, r.kind, r.title,
+_SUMMARY_FIELDS = """r.id, r.agent_id, agent.name AS agent_name, labels.label AS chat_label, r.kind, r.title,
        r.status, r.reviewer_id, reviewer.name AS reviewer_name,
        r.created_at, r.expires_at, r.decided_at"""
 _REQUEST_JOINS = """
 FROM requests r
 JOIN identities agent ON agent.id = r.agent_id
+LEFT JOIN agent_labels labels ON labels.agent_id = agent.id
 LEFT JOIN identities reviewer ON reviewer.id = r.reviewer_id
 """
 
@@ -122,9 +143,20 @@ def _expire(db, now):
     )
 
 
+def _cooldown(db, route_id, now, retry_after):
+    # Respect Retry-After for sends and edits on the same route, even on the
+    # final attempt. A second response must not shorten a longer cooldown.
+    if type(retry_after) is int and retry_after > 0:
+        db.execute(
+            """INSERT INTO route_cooldowns VALUES (?, ?)
+               ON CONFLICT(route_id) DO UPDATE SET retry_at = max(retry_at, excluded.retry_at)""",
+            (route_id, now + min(retry_after, 3600)),
+        )
+
+
 def _request(db, request_id):
     row = db.execute(
-        "SELECT r.detail, r.answer, " + _SUMMARY_FIELDS + _REQUEST_JOINS + " WHERE r.id = ?",
+        "SELECT r.detail, r.answer, r.tool_command, " + _SUMMARY_FIELDS + _REQUEST_JOINS + " WHERE r.id = ?",
         (request_id,),
     ).fetchone()
     if row is None:
@@ -139,6 +171,12 @@ def _request(db, request_id):
 
 class Store:
     def __init__(self, path):
+        # A listener takes the current event *before* reading SQLite. An intervening
+        # commit sets that event even if the listener has not started waiting yet.
+        self._signal_lock = threading.Lock()
+        self.changes = (_id(), threading.Event())
+        self.work_ready = threading.Event()
+        self.decisions = threading.Event()
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
@@ -154,10 +192,91 @@ class Store:
         finally:
             os.close(fd)
         with self._transaction() as db:
-            db.executescript(_SCHEMA)
+            # executescript commits an existing transaction on older SQLite drivers.
+            # Start the migration lock inside the script, before checking the version.
+            db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1):
+                raise ValueError("Unsupported workspace version. Upgrade wax-review.")
+            self._key = receipts.load_key(self.path, create=version == 0)
+            if version == 0:
+                self._migrate_receipts(db)
+            self._checkpoint(db)
+
+    def _migrate_receipts(self, db):
+        db.execute("ALTER TABLE requests ADD COLUMN tool_command TEXT NOT NULL DEFAULT ''")
+        db.execute("""CREATE TABLE receipts (
+            seq INTEGER PRIMARY KEY, run_id TEXT UNIQUE NOT NULL REFERENCES requests(id),
+            channel TEXT NOT NULL, receipt_sha256 TEXT NOT NULL
+        )""")
+        db.execute("""CREATE TABLE receipt_checkpoint (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1), signature TEXT NOT NULL
+        )""")
+        previous = receipts.GENESIS
+        for request in db.execute(
+            """SELECT * FROM requests WHERE kind = 'approval' AND status IN ('approved', 'denied')
+               ORDER BY decided_at, rowid"""
+        ):
+            previous = self._append(db, request, "legacy", previous)
+        self._sign(db, previous)
+        db.execute("PRAGMA user_version = 1")
+
+    @property
+    def public_key(self):
+        return self._key.public_key()
+
+    def _checkpoint(self, db):
+        last = db.execute("SELECT seq, receipt_sha256 FROM receipts ORDER BY seq DESC LIMIT 1").fetchone()
+        count, head = last or (0, receipts.GENESIS)
+        row = db.execute("SELECT signature FROM receipt_checkpoint WHERE singleton = 1").fetchone()
+        if not row:
+            raise receipts.ReceiptError("Missing receipt checkpoint.")
+        receipts.check_signature(self.public_key, head, row[0])
+        return count, head, row[0]
+
+    def _sign(self, db, head):
+        signature = self._key.sign(receipts.DOMAIN + bytes.fromhex(head)).hex()
+        db.execute("INSERT OR REPLACE INTO receipt_checkpoint VALUES (1, ?)", (signature,))
+
+    @staticmethod
+    def _append(db, request, channel, previous):
+        row = receipts.build(request, channel, previous)
+        db.execute("INSERT INTO receipts(run_id, channel, receipt_sha256) VALUES (?, ?, ?)",
+                   (request["id"], channel, row["receipt_sha256"]))
+        return row["receipt_sha256"]
+
+    def export_receipts(self, stream, fmt, *, admin_id=None):
+        """Validate the original decisions and checkpoint in a single read snapshot."""
+        with self._transaction(write=False) as db:
+            if admin_id is not None:
+                _require(db, admin_id, "admin")
+            count, head, signature = self._checkpoint(db)
+
+            def rows():
+                previous = receipts.GENESIS
+                number = 0
+                for number, request in enumerate(db.execute(
+                    """SELECT r.*, c.seq, c.channel, c.receipt_sha256
+                       FROM receipts c JOIN requests r ON r.id = c.run_id
+                       WHERE r.kind = 'approval' AND r.status IN ('approved','denied')
+                       ORDER BY c.seq"""
+                ), 1):
+                    row = receipts.build(request, request["channel"], previous)
+                    if number != request["seq"] or row["receipt_sha256"] != request["receipt_sha256"]:
+                        raise receipts.ReceiptError(f"Receipt {number} does not match the recorded decision.")
+                    previous = row["receipt_sha256"]
+                    row[receipts.SIGNATURE] = signature if number == count else ""
+                    yield row
+                approvals = db.execute(
+                    "SELECT COUNT(*) FROM requests WHERE kind = 'approval' AND status IN ('approved','denied')"
+                ).fetchone()[0]
+                if previous != head or number != count or number != approvals:
+                    raise receipts.ReceiptError("Incomplete approval history.")
+
+            receipts.write(rows(), stream, fmt)
 
     @contextmanager
-    def _transaction(self, *, write=True):
+    def _transaction(self, *, write=True, enqueue=False, closing=False):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
@@ -165,6 +284,17 @@ class Store:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
+            if db.total_changes:
+                with self._signal_lock:
+                    _, previous = self.changes
+                    self.changes = (_id(), threading.Event())
+                    previous.set()
+                    if enqueue or closing:
+                        ready, self.work_ready = self.work_ready, threading.Event()
+                        ready.set()
+                    if closing:
+                        decisions, self.decisions = self.decisions, threading.Event()
+                        decisions.set()
         except BaseException:
             db.rollback()
             raise
@@ -179,15 +309,21 @@ class Store:
         digest = hashlib.sha256(raw.encode()).digest()
         return name, raw, digest
 
-    def issue(self, role, name, *, admin_id=None):
+    def issue(self, role, name, *, admin_id=None, chat_label=""):
         name, raw, digest = self._credential(role, name)
+        chat_label = _text(chat_label, "chat_label", 32, allow_empty=True).strip()
+        if chat_label and (role != "agent" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]*", chat_label)):
+            raise ValueError("Agent chat labels can contain letters, digits, spaces and hyphens.")
+        identity = _id()
         with self._transaction() as db:
             if admin_id is not None:
                 _require(db, admin_id, "admin")
             db.execute(
                 "INSERT INTO identities(id, name, role, digest) VALUES (?, ?, ?, ?)",
-                (_id(), name, role, digest),
+                (identity, name, role, digest),
             )
+            if chat_label:
+                db.execute("INSERT INTO agent_labels VALUES (?, ?)", (identity, chat_label))
         return raw
 
     def rotate_admin_key(self, name):
@@ -226,14 +362,17 @@ class Store:
             ).fetchone()
             return dict(row) if row else None
 
-    def identities(self):
+    def identities(self, *, admin_id=None):
         with self._transaction(write=False) as db:
+            if admin_id is not None:
+                _require(db, admin_id, "admin")
             return [dict(row) for row in db.execute(
-                "SELECT id, name, role FROM identities WHERE revoked = 0 ORDER BY rowid"
+                """SELECT i.id, i.name, i.role, a.label AS chat_label FROM identities i
+                   LEFT JOIN agent_labels a ON a.agent_id = i.id WHERE i.revoked = 0 ORDER BY i.rowid"""
             )]
 
     def revoke(self, id, *, admin_id=None):
-        with self._transaction() as db:
+        with self._transaction(closing=True) as db:
             if admin_id is not None:
                 _require(db, admin_id, "admin")
             row = db.execute(
@@ -280,8 +419,10 @@ class Store:
             )
         return id
 
-    def routes(self):
+    def routes(self, *, admin_id=None):
         with self._transaction(write=False) as db:
+            if admin_id is not None:
+                _require(db, admin_id, "admin")
             return [dict(row, enabled=True) for row in db.execute(
                 "SELECT id, name, provider FROM routes ORDER BY rowid"
             )]
@@ -291,6 +432,10 @@ class Store:
             if admin_id is not None:
                 _require(db, admin_id, "admin")
             db.execute(
+                "DELETE FROM discord_updates WHERE delivery_id IN (SELECT id FROM deliveries WHERE route_id = ?)",
+                (id,),
+            )
+            db.execute(
                 """UPDATE deliveries SET status = 'cancelled'
                    WHERE route_id = ? AND status IN ('pending', 'sending')""",
                 (id,),
@@ -298,7 +443,7 @@ class Store:
             if not db.execute("DELETE FROM routes WHERE id = ?", (id,)).rowcount:
                 raise KeyError("Unknown route")
 
-    def create(self, agent_id, kind, title, detail, ttl, *, idempotency_key=None):
+    def create(self, agent_id, kind, title, detail, ttl, *, idempotency_key=None, tool_command=None):
         digest = None
         if idempotency_key is not None:
             if (not isinstance(idempotency_key, str)
@@ -306,7 +451,7 @@ class Store:
                 raise ValueError("Invalid Idempotency-Key")
             digest = hashlib.sha256(idempotency_key.encode("ascii")).digest()
 
-        with self._transaction() as db:
+        with self._transaction(enqueue=True) as db:
             _require(db, agent_id, "agent")
             if digest is not None:
                 previous = db.execute(
@@ -319,6 +464,10 @@ class Store:
                 raise ValueError("kind must be approval or question")
             title = _text(title, "title", 180)
             detail = _text(detail, "detail", 12000, allow_empty=True)
+            if tool_command is not None:
+                if kind != "approval":
+                    raise ValueError("Only an approval can include a tool_command")
+                tool_command = _text(tool_command, "tool_command", 12000)
             if type(ttl) is not int or not 10 <= ttl <= 3600:
                 raise ValueError("ttl must be an integer between 10 and 3600 seconds")
             id = _id()
@@ -331,9 +480,9 @@ class Store:
             if pending >= 100:
                 raise ValueError("This agent already has 100 pending requests")
             db.execute(
-                """INSERT INTO requests(id, agent_id, kind, title, detail, status, created_at, expires_at)
-                   VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                (id, agent_id, kind, title, detail, now, now + ttl),
+                """INSERT INTO requests(id, agent_id, kind, title, detail, tool_command, status, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (id, agent_id, kind, title, detail, tool_command or "", now, now + ttl),
             )
             if digest is not None:
                 db.execute(
@@ -348,17 +497,51 @@ class Store:
             )
             return _request(db, id)
 
-    def get(self, id):
-        with self._transaction() as db:
-            _expire(db, int(time.time()))
-            return _request(db, id)
+    def wait_for_decision(self, id, agent_id, seconds):
+        """Hold no database locks across waits. Never expose other agents' changes."""
+        deadline = time.monotonic() + seconds
+        while True:
+            event = self.decisions
+            with self._transaction(write=False) as db:
+                _require(db, agent_id, "agent")
+                row = db.execute(
+                    "SELECT expires_at FROM requests WHERE id = ? AND agent_id = ? AND status = 'pending'",
+                    (id, agent_id),
+                ).fetchone()
+            if not row:
+                return
+            left = min(deadline - time.monotonic(), row[0] - time.time())
+            if left <= 0 or not event.wait(left):
+                return
 
-    def inbox(self):
+    def get(self, id, *, actor=None):
         with self._transaction() as db:
+            if actor is not None:
+                _require(db, actor["id"], actor["role"])
             _expire(db, int(time.time()))
+            request = _request(db, id)
+            if actor and actor["role"] == "agent" and request and request["agent_id"] != actor["id"]:
+                return None
+            return request
+
+    def inbox(self, *, actor=None):
+        with self._transaction() as db:
+            if actor is not None:
+                if actor["role"] not in ("admin", "reviewer"):
+                    raise PermissionError
+                _require(db, actor["id"], actor["role"])
+            _expire(db, int(time.time()))
+            # Select urgent requests before the 100-row cut, then preserve the
+            # API's newest-first order within each group. The UI sorts by deadline.
             records = [dict(row, deliveries=[]) for row in db.execute(
                 "SELECT " + _SUMMARY_FIELDS + _REQUEST_JOINS +
-                " ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.rowid DESC LIMIT 100"
+                """ WHERE r.rowid IN (
+                       SELECT rowid FROM requests
+                       ORDER BY (status = 'pending') DESC,
+                         CASE WHEN status = 'pending' THEN -expires_at ELSE decided_at END DESC,
+                         created_at DESC, rowid DESC LIMIT 100
+                    )
+                    ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.rowid DESC"""
             )]
             if records:
                 by_id = {record["id"]: record for record in records}
@@ -377,16 +560,18 @@ class Store:
     def _pending(self, id, actor, role):
         # Sample the deadline after acquiring the writer lock. A waiter can
         # cross its deadline while another reviewer holds that lock.
-        with self._transaction() as db:
+        with self._transaction(closing=True) as db:
             _require(db, actor, role)
             now = int(time.time())
             row = db.execute(
-                "SELECT kind, agent_id, status, expires_at FROM requests WHERE id = ?",
+                "SELECT kind, agent_id, status, created_at, expires_at FROM requests WHERE id = ?",
                 (id,),
             ).fetchone()
             if not row or (role == "agent" and actor != row["agent_id"]):
                 raise KeyError("Unknown request")
             if row["status"] == "pending":
+                if role == "reviewer" and now < row["created_at"]:
+                    raise Conflict("The server clock precedes request creation")
                 if now < row["expires_at"]:
                     yield db, row, now
                     return
@@ -398,8 +583,10 @@ class Store:
         # restart and backwards clock adjustment could reopen the request.
         raise Conflict("This request is no longer pending")
 
-    def decide(self, id, reviewer_id, decision, answer=""):
+    def decide(self, id, reviewer_id, decision, answer="", *, channel="local"):
         answer = _text(answer, "answer", 8192, allow_empty=True)
+        if channel not in ("api", "browser", "local"):
+            raise ValueError("Invalid decision channel")
         with self._pending(id, reviewer_id, "reviewer") as (db, row, now):
             allowed = ("approved", "denied") if row["kind"] == "approval" else ("answered", "denied")
             if decision not in allowed:
@@ -411,7 +598,11 @@ class Store:
                    WHERE id = ?""",
                 (decision, answer, reviewer_id, now, id),
             )
-            return _request(db, id)
+            request = _request(db, id)
+            if row["kind"] == "approval":
+                _, previous, _ = self._checkpoint(db)
+                self._sign(db, self._append(db, request, channel, previous))
+            return request
 
     def cancel(self, id, agent_id):
         with self._pending(id, agent_id, "agent") as (db, _, now):
@@ -438,14 +629,17 @@ class Store:
                 (now,),
             )
             row = db.execute(
-                """SELECT d.id, d.attempts + 1 AS attempt, routes.provider, routes.url, r.id AS request_id, r.kind
+                """SELECT d.id, d.attempts + 1 AS attempt, routes.provider, routes.url,
+                          r.id AS request_id, r.kind, r.expires_at, r.agent_id, a.label AS chat_label
                    FROM deliveries d
                    JOIN routes ON routes.id = d.route_id
+                   LEFT JOIN route_cooldowns c ON c.route_id = d.route_id
                    JOIN requests r ON r.id = d.request_id
+                   LEFT JOIN agent_labels a ON a.agent_id = r.agent_id
                    WHERE r.status = 'pending' AND d.status IN ('pending', 'sending')
-                       AND d.available_at <= ? AND d.attempts < 4
+                       AND d.available_at <= ? AND d.attempts < 4 AND COALESCE(c.retry_at, 0) <= ?
                    ORDER BY d.available_at, d.rowid LIMIT 1""",
-                (now,),
+                (now, now),
             ).fetchone()
             if not row:
                 return None
@@ -456,10 +650,12 @@ class Store:
             )
             return dict(row)
 
-    def finish_delivery(self, id, attempt, ok, retry_after=None):
-        with self._transaction() as db:
+    def finish_delivery(self, id, attempt, ok, retry_after=None, *, message_id=None):
+        with self._transaction(enqueue=bool(message_id)) as db:
+            now = int(time.time())
+            _expire(db, now)
             row = db.execute(
-                """SELECT d.attempts, r.status AS request_status
+                """SELECT d.attempts, d.route_id, r.status AS request_status
                    FROM deliveries d JOIN requests r ON r.id = d.request_id
                    WHERE d.id = ? AND d.attempts = ? AND d.status = 'sending'""",
                 (id, attempt),
@@ -469,14 +665,58 @@ class Store:
             attempts = row["attempts"]
             if ok:
                 status = "delivered"
+                if message_id:
+                    db.execute("INSERT INTO discord_updates(delivery_id, message_id) VALUES (?, ?)",
+                               (id, message_id))
             elif row["request_status"] != "pending":
                 status = "cancelled"
             else:
                 status = "failed" if attempts >= 4 else "pending"
             delay = 2 ** attempts
-            if status == "pending" and type(retry_after) is int and retry_after > 0:
-                delay = max(delay, min(retry_after, 3600))
+            if not ok:
+                _cooldown(db, row["route_id"], now, retry_after)
             db.execute(
                 "UPDATE deliveries SET status = ?, available_at = ? WHERE id = ?",
-                (status, int(time.time()) + delay, id),
+                (status, now + delay, id),
             )
+
+    def claim_update(self):
+        """Only edit an acknowledged Discord post through its original, still-active route."""
+        with self._transaction() as db:
+            now = int(time.time())
+            db.execute("DELETE FROM discord_updates WHERE attempts >= 4 AND available_at <= ?", (now,))
+            row = db.execute(
+                """SELECT d.id, u.message_id, u.attempts + 1 AS attempt, routes.url, routes.provider,
+                          r.id AS request_id, r.kind, r.agent_id, a.label AS chat_label
+                   FROM discord_updates u JOIN deliveries d ON d.id = u.delivery_id
+                   JOIN routes ON routes.id = d.route_id
+                   JOIN requests r ON r.id = d.request_id
+                   LEFT JOIN agent_labels a ON a.agent_id = r.agent_id
+                   LEFT JOIN route_cooldowns c ON c.route_id = d.route_id
+                   WHERE routes.provider = 'discord' AND r.status <> 'pending' AND d.status = 'delivered'
+                     AND u.available_at <= ? AND u.attempts < 4 AND COALESCE(c.retry_at, 0) <= ?
+                   ORDER BY u.available_at, u.rowid LIMIT 1""", (now, now),
+            ).fetchone()
+            if not row:
+                return None
+            db.execute("UPDATE discord_updates SET attempts = ?, available_at = ? WHERE delivery_id = ?",
+                       (row["attempt"], now + 60, row["id"]))
+            return dict(row)
+
+    def finish_update(self, id, attempt, ok, retry_after=None):
+        with self._transaction() as db:
+            now = int(time.time())
+            if not ok:
+                route = db.execute(
+                    """SELECT d.route_id FROM discord_updates u JOIN deliveries d ON d.id = u.delivery_id
+                       WHERE u.delivery_id = ? AND u.attempts = ?""", (id, attempt),
+                ).fetchone()
+                if not route:
+                    return
+                _cooldown(db, route[0], now, retry_after)
+            if ok or attempt >= 4:
+                db.execute("DELETE FROM discord_updates WHERE delivery_id = ? AND attempts = ?", (id, attempt))
+            else:
+                db.execute("""UPDATE discord_updates SET available_at = ?
+                              WHERE delivery_id = ? AND attempts = ?""",
+                           (now + 2 ** attempt, id, attempt))

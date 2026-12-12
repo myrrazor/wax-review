@@ -2,16 +2,17 @@
 
 ## Development setup
 
-Use Python 3.10 or newer. The broker, hooks, and tests use the Python standard library only. Run commands from the repository root so Python can import this checkout:
+Use Python 3.10 or newer. The broker and offline verifier use `cryptography` for Ed25519. The installed agent hooks still use only the standard library. From the repository root, install the development checkout in a virtual environment.
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e .
 python3 -m wax_review init
 python3 -m wax_review serve
 ```
 
 `init` prints an administrator key. Store it privately. `serve` listens on `127.0.0.1:3000` by default. The README walks through a first local approval.
-
-To install the `wax-review` console script into an environment, run `python3 -m pip install -e .` from the repository root.
 
 ## Tests
 
@@ -27,6 +28,7 @@ Run the hand-run CI script:
 
 ```sh
 ./scripts/ci.sh
+examples/demo_lma5403.sh
 ```
 
 `scripts/ci.sh` byte-compiles the package and the tests, runs the full unittest suite with warnings shown, and checks that `SECURITY.md` exists. It exits non-zero if any step fails. This repository does not include a GitHub Actions workflow, so run the script locally before opening a pull request.

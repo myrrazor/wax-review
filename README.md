@@ -6,11 +6,22 @@ Say Codex asks, **“Run the unit tests?”** Your team gets a link in Slack and
 
 [**Try your first approval →**](docs/first-approval.md) · [Set up a team workspace](docs/hosting.md) · [I received a review link](docs/reviewing.md)
 
-<img src="docs/images/approve-once.png" width="555" alt="A reviewer sees the proposed test command and can approve it once or deny it.">
+<img src="docs/images/approve-once.png" width="900" alt="A reviewer sees the proposed test command, agent, time left and delivery status, and can approve it once or deny it.">
 
 ## Try it on your computer
 
-You need Python 3.10 or newer and a copy of this repository. Open a terminal in the folder containing this README and run:
+Use Python 3.10 or newer. From this checkout on macOS, Linux or WSL, install wax-review and its Ed25519 signing dependency in a virtual environment.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install .
+examples/demo_lma5403.sh
+```
+
+The [60-second demo](examples/demo_lma5403.sh) starts a disposable local broker, approves a simulated `terraform destroy`, denies a migration, verifies signed JSON and CSV exports, and rejects a changed receipt. It needs no chat account or infrastructure credentials and runs neither proposed command.
+
+To create a persistent workspace, use the same terminal.
 
 ```sh
 python3 -m wax_review init
@@ -27,7 +38,8 @@ Save the administrator key printed by the first command. Leave the second comman
 | Add a chat, send to several chats, or remove one | [Connect a chat](docs/channels.md) |
 | Connect Codex, Claude Code, or a script | [Connect an agent](docs/agents.md) |
 | Build approval or question prompts into my own app | [Use the HTTP API](docs/api.md) |
+| Hand signed approvals to an auditor or another team | [Export and verify receipts](docs/receipts.md) |
 
-Chat messages contain a request type and a link. Only authorized workspace members can read the details, and only reviewers can decide. All reviewers in one workspace can review all its requests.
+Each notice shows a public agent label or code, request type, short reference, deadline and link. Match the reference in **Requests** or open the link to see the private details. Pending requests appear in deadline order. The page updates when another reviewer responds. All reviewers in a workspace can see and decide all its requests.
 
 For the tested behavior when two people respond at once or a request expires, see the [concurrency review](docs/concurrency-review.md).

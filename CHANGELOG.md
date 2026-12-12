@@ -8,7 +8,16 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Added
 
+- Chat notices with a shared reference, deadline and optional agent label. Discord can mark a post closed after a decision.
+- Live inbox and decision updates, mobile review controls, readable hook details and separate answer fields for Claude Code questions.
+- Signed JSON and CSV exports of human approval decisions, independent Ed25519 verification, and a local [approval demo](examples/demo_lma5403.sh). Review the [upgrade instructions](docs/receipts.md#upgrade-and-recovery) before updating the broker and hooks.
+- A Compose health check and a private temporary filesystem for larger downloads.
 - Security policy, contributor guide, this changelog, and a hand-run CI script (`scripts/ci.sh`).
+
+### Fixed
+
+- Bind new agent submissions to a nonce and recheck viewer credentials inside protected reads. Reject blank command prompts and decisions that predate request creation.
+- Reject malformed webhook URLs, handle DNS timeouts on Python 3.10 and honor provider throttling across a route's pending requests.
 
 ### Changed
 
